@@ -173,7 +173,7 @@
                             <p class="text-slate-600 dark:text-surface-300 mt-0.5">
                                 Cliente: <strong>{{ $contrato->cliente->nome }}</strong> • Periodicidade: <strong>{{ $contrato->periodicidadeLabel() }}</strong> • Modelo: <strong>{{ $contrato->modeloCobrancaLabel() }}</strong> (R$ {{ number_format((float) $contrato->valor_total, 2, ',', '.') }}).
                                 @if ($ehMensalidadeFixa)
-                                    <span class="block mt-1 text-indigo-800 dark:text-indigo-200 font-medium">✨ Atendimento coberto pela mensalidade fixa do contrato. O valor cobrado avulso da O.S. foi mantido em R$ 0,00.</span>
+                                    <span class="block mt-1 text-indigo-800 dark:text-indigo-200 font-medium">✨ Atendimento coberto {{ $contrato->ehCobrancaUnica() ? 'pelo valor único do contrato' : 'pela mensalidade fixa do contrato' }}. O valor cobrado avulso da O.S. foi mantido em R$ 0,00.</span>
                                 @else
                                     <span class="block mt-1 text-indigo-800 dark:text-indigo-200 font-medium">Cobrança unitária por visita executada (R$ {{ number_format((float) $contrato->valor_total, 2, ',', '.') }}).</span>
                                 @endif
@@ -658,7 +658,7 @@
             const deslocamentoContrato = opt.getAttribute('data-deslocamento');
 
             if (opt.value && modelo) {
-                const ehMensal = periodicidade === 'atendimento_unico' || ['mensal', 'fixo_anual', 'fechamento_periodo'].includes(modelo);
+                const ehMensal = periodicidade === 'atendimento_unico' || ['mensal', 'pagamento_unico', 'fixo_anual', 'fechamento_periodo'].includes(modelo);
                 if (ehMensal) {
                     if (bannerIncluso) bannerIncluso.classList.remove('hidden');
                     if (badgeIncluso) badgeIncluso.classList.remove('hidden');

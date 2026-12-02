@@ -311,9 +311,6 @@
                         </p>
                     </div>
                     <button type="button" onclick="adicionarLinhaProdutoContrato()" class="btn btn-secondary btn-sm shrink-0 self-start sm:self-auto">
-                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
-                        </svg>
                         + Adicionar Insumo Previsto
                     </button>
                 </div>
@@ -382,13 +379,14 @@
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     <div>
                         <label class="form-label" for="modelo_cobranca">Modelo de Cobrança *</label>
-                        <select id="modelo_cobranca" name="modelo_cobranca" class="form-select" required>
+                        <select id="modelo_cobranca" name="modelo_cobranca" class="form-select" required onchange="atualizarHintModeloCobranca()">
                             @foreach (\App\Models\Contrato::MODELOS_COBRANCA as $k => $l)
                                 <option value="{{ $k }}" {{ old('modelo_cobranca', $contrato->modelo_cobranca) === $k ? 'selected' : '' }}>
                                     {{ $l }}
                                 </option>
                             @endforeach
                         </select>
+                        <span id="hint-modelo-cobranca" class="form-hint"></span>
                     </div>
 
                     <div>
@@ -959,6 +957,21 @@
             }
         }
 
+        function atualizarHintModeloCobranca() {
+            const modelo = document.getElementById('modelo_cobranca')?.value || 'mensal';
+            const hint = document.getElementById('hint-modelo-cobranca');
+            if (!hint) return;
+
+            const descricoes = {
+                mensal: 'Cobra 1 parcela por ciclo mensal da vigência (sem duplicar na virada do mês).',
+                pagamento_unico: 'Valor pago uma única vez para toda a validade do contrato (competência no mês inicial, sem repetir nos meses seguintes).',
+                por_visita: 'Fatura individualmente a cada Ordem de Serviço concluída.',
+                fechamento_periodo: 'Valor único fechado para todo o período contratado (lançado apenas no mês inicial).',
+                fixo_anual: 'Cobra 1 parcela por ciclo anual de 12 meses a partir do início.',
+            };
+            hint.innerText = descricoes[modelo] || '';
+        }
+
         function round2(num) {
             return Math.round((num + Number.EPSILON) * 100) / 100;
         }
@@ -990,6 +1003,7 @@
             toggleVigencia();
             togglePeriodicidadeConfig();
             toggleNotaFiscal();
+            atualizarHintModeloCobranca();
             if (Array.isArray(produtosIniciais) && produtosIniciais.length > 0) {
                 produtosIniciais.forEach(p => adicionarLinhaProdutoContrato(p));
             } else {

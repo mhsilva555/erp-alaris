@@ -123,7 +123,7 @@ class ContratoController extends Controller
             'dia_preferencial' => 'nullable|integer|between:1,31',
             'dia_semana' => 'nullable|integer|between:0,6',
             'tipo_servico' => 'required|string|in:controle_pragas,limpeza',
-            'modelo_cobranca' => 'required|string|in:mensal,por_visita,fechamento_periodo,fixo_anual',
+            'modelo_cobranca' => 'required|string|in:'.implode(',', array_keys(Contrato::MODELOS_COBRANCA)),
             'exige_nota_fiscal' => 'boolean',
             'percentual_imposto' => 'nullable|numeric|min:0|max:100',
             'custo_diaria_padrao' => 'nullable|numeric|min:0',
@@ -213,7 +213,7 @@ class ContratoController extends Controller
             );
 
             if ($contrato->estaAtivo()) {
-                $contrato->sincronizarMovimentacaoMes(now());
+                $contrato->reconciliarMovimentacoesFinanceiras();
             }
 
             return $contrato;
@@ -317,7 +317,7 @@ class ContratoController extends Controller
             'dia_semana' => 'nullable|integer|between:0,6',
             'tipo_servico' => 'required|string|in:controle_pragas,limpeza',
             'status' => 'nullable|string|in:proposta,ativo,rascunho,suspenso,encerrado,cancelado',
-            'modelo_cobranca' => 'required|string|in:mensal,por_visita,fechamento_periodo,fixo_anual',
+            'modelo_cobranca' => 'required|string|in:'.implode(',', array_keys(Contrato::MODELOS_COBRANCA)),
             'exige_nota_fiscal' => 'boolean',
             'percentual_imposto' => 'nullable|numeric|min:0|max:100',
             'custo_diaria_padrao' => 'nullable|numeric|min:0',
@@ -423,9 +423,7 @@ class ContratoController extends Controller
                 $this->sincronizarPeriodicidadeComodatosDoContrato($contrato, $dataInicioMudou);
             }
 
-            if ($contrato->status === Contrato::STATUS_ATIVO) {
-                $contrato->sincronizarMovimentacaoMes(now());
-            }
+            $contrato->reconciliarMovimentacoesFinanceiras();
 
             // Se for ativo e houve alteração na frequência ou datas, sincroniza visitas futuras não executadas
             if ($contrato->status === Contrato::STATUS_ATIVO && $periodicidadeMudou) {
@@ -454,7 +452,7 @@ class ContratoController extends Controller
                 $this->ativarComodatosDoContrato($contrato);
             }
             $contrato->update(['status' => Contrato::STATUS_ATIVO]);
-            $contrato->sincronizarMovimentacaoMes(now());
+            $contrato->reconciliarMovimentacoesFinanceiras();
         });
 
         $mensagem = $eraProposta

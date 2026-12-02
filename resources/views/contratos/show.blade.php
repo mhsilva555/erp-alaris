@@ -278,7 +278,7 @@
             <div class="card stat-card">
                 <div class="flex items-center justify-between">
                     <div>
-                        <p class="stat-label">Valor Recorrente do Contrato</p>
+                        <p class="stat-label">{{ $contrato->ehCobrancaUnica() ? 'Valor Único do Contrato' : 'Valor Recorrente do Contrato' }}</p>
                         <p class="stat-value  text-white">R$ {{ number_format($contrato->valor_total, 2, ',', '.') }}</p>
                         <p class="stat-helper">{{ $contrato->modeloCobrancaLabel() }}</p>
                     </div>

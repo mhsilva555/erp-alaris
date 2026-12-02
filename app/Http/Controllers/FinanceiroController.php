@@ -82,24 +82,19 @@ class FinanceiroController extends Controller
             ? round(($faturamentoOSRecebido / $faturamentoOSMes) * 100, 1)
             : 0;
 
-        // Contratos ativos no mês visualizado
+        // Contratos ativos que geram faturamento no mês visualizado
+        $inicioMesCarbon = Carbon::parse($inicioMes);
         $contratosMes = Contrato::with('cliente')
             ->where('status', Contrato::STATUS_ATIVO)
             ->where('valor_total', '>', 0)
             ->whereDate('data_inicio', '<=', $fimMes)
             ->where(function ($q) use ($inicioMes) {
-                $q->where(function ($sub) use ($inicioMes) {
-                    $sub->where('periodicidade', '!=', Contrato::PERIODICIDADE_UNICO)
-                        ->where(function ($vig) use ($inicioMes) {
-                            $vig->whereNull('data_fim')
-                                ->orWhereDate('data_fim', '>=', $inicioMes);
-                        });
-                })->orWhere(function ($sub) use ($inicioMes) {
-                    $sub->where('periodicidade', Contrato::PERIODICIDADE_UNICO)
-                        ->whereDate('data_inicio', '>=', $inicioMes);
-                });
+                $q->whereNull('data_fim')
+                    ->orWhereDate('data_fim', '>=', $inicioMes);
             })
-            ->get();
+            ->get()
+            ->filter(fn (Contrato $c) => $c->deveGerarFaturamentoNoMes($inicioMesCarbon))
+            ->values();
 
         $faturamentoContratosMes = (float) $contratosMes->sum('valor_total');
         $qtdContratosAtivosMes = $contratosMes->count();
@@ -383,30 +378,34 @@ class FinanceiroController extends Controller
         $custoOperacionalVisitas = $custoProdutos + $custoMaoDeObra + $custoDeslocamento + $gastosAdicionais;
         $lucroBrutoVisitas = $faturamentoVisitas - ($custoOperacionalVisitas + $valorImpostos);
 
-        // Contratos ativos no período sob modelo de mensalidade fixa / preço fechado ou atendimento único pontual
+        // Contratos ativos no período sob modelo de cobrança centralizada (mensalidade, pagamento único, fechamento, anual fixo ou atendimento pontual)
         $contratosAtivos = Contrato::with('cliente')
             ->where('status', Contrato::STATUS_ATIVO)
-            ->where(function ($q) {
-                $q->whereIn('modelo_cobranca', [
-                    Contrato::MODELO_MENSAL,
-                    Contrato::MODELO_FIXO_ANUAL,
-                    Contrato::MODELO_FECHAMENTO_PERIODO,
-                ])->orWhere('periodicidade', Contrato::PERIODICIDADE_UNICO);
-            })
+            ->where('valor_total', '>', 0)
             ->whereDate('data_inicio', '<=', $fim->toDateString())
             ->where(function ($q) use ($inicio) {
-                $q->where(function ($sub) use ($inicio) {
-                    $sub->where('periodicidade', '!=', Contrato::PERIODICIDADE_UNICO)
-                        ->where(function ($vig) use ($inicio) {
-                            $vig->whereNull('data_fim')
-                                ->orWhereDate('data_fim', '>=', $inicio->toDateString());
-                        });
-                })->orWhere(function ($sub) use ($inicio) {
-                    $sub->where('periodicidade', Contrato::PERIODICIDADE_UNICO)
-                        ->whereDate('data_inicio', '>=', $inicio->toDateString());
-                });
+                $q->whereNull('data_fim')
+                    ->orWhereDate('data_fim', '>=', $inicio->toDateString());
             })
-            ->get();
+            ->get()
+            ->filter(function (Contrato $contrato) use ($inicio, $fim, $periodo) {
+                if ($periodo === 'semanal') {
+                    return $contrato->deveGerarFaturamentoNoMes($inicio)
+                        || $contrato->deveGerarFaturamentoNoMes($fim);
+                }
+
+                $cursor = $inicio->copy()->startOfMonth();
+                $limite = $fim->copy()->startOfMonth();
+                while ($cursor->lte($limite)) {
+                    if ($contrato->deveGerarFaturamentoNoMes($cursor)) {
+                        return true;
+                    }
+                    $cursor->addMonthNoOverflow();
+                }
+
+                return false;
+            })
+            ->values();
 
         $faturamentoContratos = (float) $contratosAtivos->sum('valor_total');
         $impostosContratos = (float) $contratosAtivos->sum(fn ($c) => $c->valorImposto());

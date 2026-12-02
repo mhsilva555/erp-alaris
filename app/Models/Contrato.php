@@ -84,6 +84,8 @@ class Contrato extends Model
     // Modelo de Cobrança
     public const MODELO_MENSAL = 'mensal';
 
+    public const MODELO_PAGAMENTO_UNICO = 'pagamento_unico';
+
     public const MODELO_POR_VISITA = 'por_visita';
 
     public const MODELO_FECHAMENTO_PERIODO = 'fechamento_periodo';
@@ -92,6 +94,7 @@ class Contrato extends Model
 
     public const MODELOS_COBRANCA = [
         self::MODELO_MENSAL => 'Mensalidade Fixa',
+        self::MODELO_PAGAMENTO_UNICO => 'Pagamento Único',
         self::MODELO_POR_VISITA => 'Por Visita Executada',
         self::MODELO_FECHAMENTO_PERIODO => 'Fechamento por Período',
         self::MODELO_FIXO_ANUAL => 'Anual Fixo',
@@ -415,19 +418,32 @@ class Contrato extends Model
         return $this->periodicidade === self::PERIODICIDADE_UNICO;
     }
 
+    public function ehCobrancaUnica(): bool
+    {
+        return $this->ehAtendimentoUnico() || in_array($this->modelo_cobranca, [
+            self::MODELO_PAGAMENTO_UNICO,
+            self::MODELO_FECHAMENTO_PERIODO,
+        ], true);
+    }
+
     public function cobrancaCentralizada(): bool
     {
         return $this->ehAtendimentoUnico() || in_array($this->modelo_cobranca, [
             self::MODELO_MENSAL,
+            self::MODELO_PAGAMENTO_UNICO,
             self::MODELO_FIXO_ANUAL,
             self::MODELO_FECHAMENTO_PERIODO,
         ], true);
     }
 
-    public function sincronizarMovimentacaoMes(string|Carbon $mes): ?MovimentacaoFinanceira
+    public function deveGerarFaturamentoNoMes(string|Carbon $mes): bool
     {
         if (! $this->estaAtivo() || (float) $this->valor_total <= 0) {
-            return null;
+            return false;
+        }
+
+        if (! $this->cobrancaCentralizada()) {
+            return false;
         }
 
         $mesRef = is_string($mes)
@@ -438,17 +454,73 @@ class Contrato extends Model
         $fimMes = $mesRef->copy()->endOfMonth();
 
         // Se o contrato começa após este mês, não gera
-        if ($this->data_inicio && $this->data_inicio->gt($fimMes)) {
-            return null;
-        }
-
-        // Contratos de Atendimento Único / Pontual são faturados apenas no mês de início (não recorrem mensalmente)
-        if ($this->ehAtendimentoUnico() && $this->data_inicio && ! $this->data_inicio->copy()->startOfMonth()->equalTo($inicioMes)) {
-            return null;
+        if (! $this->data_inicio || $this->data_inicio->gt($fimMes)) {
+            return false;
         }
 
         // Se tem data de término e o mês é posterior ao término, não gera
         if ($this->tipo_vigencia === self::VIGENCIA_DETERMINADO && $this->data_fim && $this->data_fim->lt($inicioMes)) {
+            return false;
+        }
+
+        $inicioContratoMes = $this->data_inicio->copy()->startOfMonth();
+
+        // Contratos de pagamento único, fechamento por período ou atendimento pontual faturam apenas no mês inicial
+        if ($this->ehCobrancaUnica()) {
+            return $inicioContratoMes->equalTo($inicioMes);
+        }
+
+        $diffMeses = (($inicioMes->year - $inicioContratoMes->year) * 12) + ($inicioMes->month - $inicioContratoMes->month);
+        if ($diffMeses < 0) {
+            return false;
+        }
+
+        // Contratos anuais fixos faturam apenas 1 vez a cada ciclo de 12 meses a partir do mês inicial
+        if ($this->modelo_cobranca === self::MODELO_FIXO_ANUAL) {
+            if ($diffMeses % 12 !== 0) {
+                return false;
+            }
+
+            if ($this->tipo_vigencia === self::VIGENCIA_DETERMINADO && $this->data_fim && $diffMeses > 0) {
+                $inicioCiclo = $this->data_inicio->copy()->addMonthsNoOverflow($diffMeses)->startOfDay();
+
+                return $inicioCiclo->lt($this->data_fim->copy()->startOfDay());
+            }
+
+            return true;
+        }
+
+        // Contratos mensais com prazo determinado faturam apenas ciclos mensais iniciados antes da data de término
+        // (ex.: 10/12/2026 a 10/01/2027 corresponde a 1 ciclo mensal em 12/2026, sem duplicar em 01/2027)
+        if ($this->tipo_vigencia === self::VIGENCIA_DETERMINADO && $this->data_fim) {
+            if ($diffMeses === 0) {
+                return true;
+            }
+
+            $inicioCiclo = $this->data_inicio->copy()->addMonthsNoOverflow($diffMeses)->startOfDay();
+
+            return $inicioCiclo->lt($this->data_fim->copy()->startOfDay());
+        }
+
+        return true;
+    }
+
+    public function sincronizarMovimentacaoMes(string|Carbon $mes): ?MovimentacaoFinanceira
+    {
+        $mesRef = is_string($mes)
+            ? Carbon::parse($mes.(strlen($mes) === 7 ? '-01' : ''))
+            : $mes->copy();
+
+        $inicioMes = $mesRef->copy()->startOfMonth();
+        $fimMes = $mesRef->copy()->endOfMonth();
+
+        if (! $this->deveGerarFaturamentoNoMes($mesRef)) {
+            MovimentacaoFinanceira::where('contrato_id', $this->id)
+                ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
+                ->where('status', MovimentacaoFinanceira::STATUS_PENDENTE)
+                ->whereBetween('data_competencia', [$inicioMes->toDateString(), $fimMes->toDateString()])
+                ->delete();
+
             return null;
         }
 
@@ -458,12 +530,26 @@ class Contrato extends Model
         $dataCompetencia = $inicioMes->toDateString();
 
         $this->loadMissing('cliente');
-        $ehPontual = $this->ehAtendimentoUnico();
-        $categoria = $ehPontual ? 'servico_pontual_contrato' : 'mensalidade_contrato';
-        $prefixoDescricao = $ehPontual ? 'Serviço Pontual Contrato' : 'Mensalidade Contrato';
+        if ($this->modelo_cobranca === self::MODELO_PAGAMENTO_UNICO) {
+            $categoria = 'pagamento_unico_contrato';
+            $prefixoDescricao = 'Pagamento Único Contrato';
+        } elseif ($this->ehAtendimentoUnico()) {
+            $categoria = 'servico_pontual_contrato';
+            $prefixoDescricao = 'Serviço Pontual Contrato';
+        } elseif ($this->modelo_cobranca === self::MODELO_FECHAMENTO_PERIODO) {
+            $categoria = 'fechamento_contrato';
+            $prefixoDescricao = 'Fechamento Contrato';
+        } elseif ($this->modelo_cobranca === self::MODELO_FIXO_ANUAL) {
+            $categoria = 'anuidade_contrato';
+            $prefixoDescricao = 'Anuidade Contrato';
+        } else {
+            $categoria = 'mensalidade_contrato';
+            $prefixoDescricao = 'Mensalidade Contrato';
+        }
         $descricao = "{$prefixoDescricao} #{$this->numero}".($this->cliente ? " — {$this->cliente->nome}" : '');
 
         $mov = MovimentacaoFinanceira::where('contrato_id', $this->id)
+            ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
             ->whereBetween('data_competencia', [$inicioMes->toDateString(), $fimMes->toDateString()])
             ->first();
 
@@ -493,6 +579,27 @@ class Contrato extends Model
         ]);
     }
 
+    public function reconciliarMovimentacoesFinanceiras(): void
+    {
+        $pendentes = MovimentacaoFinanceira::where('contrato_id', $this->id)
+            ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
+            ->where('status', MovimentacaoFinanceira::STATUS_PENDENTE)
+            ->get();
+
+        foreach ($pendentes as $mov) {
+            if (! $mov->data_competencia || ! $this->deveGerarFaturamentoNoMes($mov->data_competencia)) {
+                $mov->delete();
+            }
+        }
+
+        if ($this->estaAtivo()) {
+            if ($this->data_inicio) {
+                $this->sincronizarMovimentacaoMes($this->data_inicio);
+            }
+            $this->sincronizarMovimentacaoMes(now());
+        }
+    }
+
     public static function sincronizarContratosAtivosNoMes(string|Carbon $mes): void
     {
         $mesRef = is_string($mes)
@@ -504,11 +611,19 @@ class Contrato extends Model
 
         $contratos = self::with('cliente')
             ->where('status', self::STATUS_ATIVO)
-            ->where('valor_total', '>', 0)
-            ->whereDate('data_inicio', '<=', $fimMes->toDateString())
-            ->where(function ($q) use ($inicioMes) {
-                $q->whereNull('data_fim')
-                    ->orWhereDate('data_fim', '>=', $inicioMes->toDateString());
+            ->where(function ($query) use ($inicioMes, $fimMes) {
+                $query->where(function ($vig) use ($inicioMes, $fimMes) {
+                    $vig->where('valor_total', '>', 0)
+                        ->whereDate('data_inicio', '<=', $fimMes->toDateString())
+                        ->where(function ($q) use ($inicioMes) {
+                            $q->whereNull('data_fim')
+                                ->orWhereDate('data_fim', '>=', $inicioMes->toDateString());
+                        });
+                })->orWhereHas('movimentacoes', function ($movQuery) use ($inicioMes, $fimMes) {
+                    $movQuery->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
+                        ->where('status', MovimentacaoFinanceira::STATUS_PENDENTE)
+                        ->whereBetween('data_competencia', [$inicioMes->toDateString(), $fimMes->toDateString()]);
+                });
             })
             ->get();
 
