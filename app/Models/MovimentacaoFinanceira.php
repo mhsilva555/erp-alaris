@@ -23,6 +23,7 @@ class MovimentacaoFinanceira extends Model
     protected $fillable = [
         'visita_id',
         'contrato_id',
+        'contrato_parcela_id',
         'cliente_id',
         'tipo',
         'categoria',
@@ -52,6 +53,11 @@ class MovimentacaoFinanceira extends Model
     public function contrato(): BelongsTo
     {
         return $this->belongsTo(Contrato::class);
+    }
+
+    public function parcela(): BelongsTo
+    {
+        return $this->belongsTo(ContratoParcela::class, 'contrato_parcela_id');
     }
 
     public function cliente(): BelongsTo

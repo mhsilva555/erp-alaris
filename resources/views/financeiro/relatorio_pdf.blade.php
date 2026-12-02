@@ -330,10 +330,10 @@
                         <td>{{ $ctr->cliente->nome }}</td>
                         <td>{{ $ctr->modeloCobrancaLabel() }} ({{ $ctr->periodicidadeLabel() }})</td>
                         <td class="text-center">{{ $ctr->visitasExecutadasCount }}/{{ $ctr->visitasPlanejadas }}</td>
-                        <td class="text-right">R$ {{ number_format($ctr->valor_total, 2, ',', '.') }}</td>
+                        <td class="text-right">R$ {{ number_format($ctr->receitaNoPeriodo ?? $ctr->valor_total, 2, ',', '.') }}</td>
                         <td class="text-right">
                             @if ($ctr->exige_nota_fiscal && $ctr->percentual_imposto > 0)
-                                R$ {{ number_format($ctr->valorImposto(), 2, ',', '.') }}
+                                R$ {{ number_format($ctr->impostoNoPeriodo ?? $ctr->valorImposto(), 2, ',', '.') }}
                             @else
                                 Isento
                             @endif
@@ -430,7 +430,7 @@
                     <td class="text-center">
                         @php $st = $v->statusRecebimento(); @endphp
                         @if ($st === 'contrato')
-                            <span class="badge badge-info">{{ $v->contrato?->ehAtendimentoUnico() ? 'Pontual CTR' : ($v->contrato?->ehCobrancaUnica() ? 'Pgto Único CTR' : 'Mensalidade') }}</span>
+                            <span class="badge badge-info">{{ $v->contrato?->ehAtendimentoUnico() ? 'Pontual CTR' : ($v->contrato?->ehParcelado() ? 'Parcelado CTR' : ($v->contrato?->ehCobrancaUnica() ? 'Pgto Único CTR' : 'Mensalidade')) }}</span>
                         @elseif ($st === 'pago')
                             <span class="badge badge-success">Recebido</span>
                         @elseif ($st === 'pendente')

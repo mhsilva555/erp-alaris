@@ -1154,6 +1154,12 @@
                         Condições Comerciais:</p>
                     <ul class="terms-list">
                         <li>O valor engloba a execução integral dos atendimentos contratados, equipe especializada e emissão de certificados.</li>
+                        @if ($contrato->ehParcelado() && $contrato->parcelas->isNotEmpty())
+                            <li>
+                                <strong>Cronograma de Pagamento ({{ $contrato->parcelas->count() }}x):</strong>
+                                {{ $contrato->parcelas->map(fn ($p) => "{$p->numero_parcela}/{$contrato->parcelas->count()} em {$p->data_vencimento->format('d/m/Y')} (R$ " . number_format((float) $p->valor, 2, ',', '.') . ")")->implode(' • ') }}.
+                            </li>
+                        @endif
                         @if ($contrato->condicoes_pagamento)
                             <li><strong>Faturamento:</strong> {{ $contrato->condicoes_pagamento }}.</li>
                         @endif

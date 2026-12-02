@@ -453,6 +453,85 @@
                         <span class="text-[10px] text-slate-400 block">Valores pré-carregados automaticamente ao emitir O.S. deste contrato.</span>
                     </div>
 
+                    {{-- Cronograma de Parcelas (Exibido apenas quando modelo_cobranca === 'parcelado') --}}
+                    <div id="wrapper-parcelamento" class="sm:col-span-2 lg:col-span-4 p-4 rounded-xl space-y-4 hidden" style="background: var(--color-surface-950); border: 1px solid var(--color-surface-800);">
+                        <input type="hidden" name="parcelas_presente" value="1">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                                <h4 class="text-xs font-bold uppercase tracking-wider text-white" style="color: var(--color-primary-400);">
+                                    Cronograma de Parcelas (Flexível)
+                                </h4>
+                                <p class="text-[11px]" style="color: var(--color-surface-400);">
+                                    Defina datas e valores livremente — inclusive múltiplas parcelas no mesmo mês. Parcelas já pagas no Caixa ficam protegidas.
+                                </p>
+                            </div>
+                            <button type="button" onclick="adicionarLinhaParcela()" class="btn btn-secondary btn-sm text-xs shrink-0 self-start sm:self-auto">
+                                + Adicionar Parcela
+                            </button>
+                        </div>
+
+                        {{-- Gerador Rápido de Parcelas --}}
+                        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end p-3 rounded-lg" style="background: var(--color-surface-900); border: 1px solid var(--color-surface-800);">
+                            <div>
+                                <label class="form-label text-[11px] mb-1" for="gerador_qtd_parcelas">Qtd. Parcelas</label>
+                                <input type="number" id="gerador_qtd_parcelas" min="1" max="60" value="3" class="form-input text-xs">
+                            </div>
+                            <div>
+                                <label class="form-label text-[11px] mb-1" for="gerador_primeira_data">1º Vencimento</label>
+                                <input type="date" id="gerador_primeira_data" value="{{ old('data_inicio', $contrato->data_inicio->toDateString()) }}" class="form-input text-xs">
+                            </div>
+                            <div>
+                                <label class="form-label text-[11px] mb-1" for="gerador_intervalo_dias">Intervalo</label>
+                                <select id="gerador_intervalo_dias" class="form-select text-xs">
+                                    <option value="mensal" selected>Mensal (mesmo dia)</option>
+                                    <option value="15">A cada 15 dias (Quinzenal)</option>
+                                    <option value="7">A cada 7 dias (Semanal)</option>
+                                    <option value="30">A cada 30 dias</option>
+                                </select>
+                            </div>
+                            <div>
+                                <button type="button" onclick="gerarParcelasAutomaticas()" class="btn btn-primary btn-sm w-full text-xs">
+                                    Gerar Parcelas
+                                </button>
+                            </div>
+                        </div>
+
+                        @error('parcelas')
+                            <div class="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-medium">
+                                {{ $message }}
+                            </div>
+                        @enderror
+
+                        <div class="table-container" id="wrapper-tabela-parcelas" style="display: none;">
+                            <table class="data-table">
+                                <thead>
+                                    <tr>
+                                        <th style="width: 8%;">#</th>
+                                        <th style="width: 26%;">Data de Vencimento *</th>
+                                        <th style="width: 22%;">Valor (R$) *</th>
+                                        <th style="width: 26%;">Descrição (Opcional)</th>
+                                        <th style="width: 10%;" class="text-center">Status</th>
+                                        <th style="width: 8%;" class="text-right">Ações</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="tbody-parcelas"></tbody>
+                            </table>
+                        </div>
+
+                        <div id="empty-parcelas" class="text-center py-4 rounded-lg border border-dashed" style="border-color: var(--color-surface-800); color: var(--color-surface-400);">
+                            <span class="text-xs">Nenhuma parcela definida. Use <strong>"Gerar Parcelas"</strong> ou clique em <strong>"+ Adicionar Parcela"</strong>.</span>
+                        </div>
+
+                        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t text-xs" style="border-color: var(--color-surface-800);">
+                            <div style="color: var(--color-surface-300);">
+                                Soma das Parcelas: <strong id="resumo-soma-parcelas" class="text-white">R$ 0,00</strong>
+                                <span class="mx-1.5" style="color: var(--color-surface-600);">•</span>
+                                Total do Contrato: <strong id="resumo-total-contrato-parcelas" class="text-white">R$ 0,00</strong>
+                            </div>
+                            <span id="badge-status-parcelas" class="badge badge-neutral text-[11px]">Aguardando parcelas</span>
+                        </div>
+                    </div>
+
                     <div class="sm:col-span-2 lg:col-span-4 p-4 rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-center sm:text-left" style="background: var(--color-surface-950); border: 1px solid var(--color-surface-800);">
                         <div>
                             <span class="text-xs font-semibold uppercase tracking-wider block" style="color: var(--color-surface-400);">Valor Fechado do Contrato</span>
@@ -955,21 +1034,233 @@
                     ? 'text-[11px] font-semibold text-emerald-400'
                     : 'text-[11px] font-semibold text-rose-400';
             }
+            atualizarResumoParcelas();
         }
 
         function atualizarHintModeloCobranca() {
             const modelo = document.getElementById('modelo_cobranca')?.value || 'mensal';
             const hint = document.getElementById('hint-modelo-cobranca');
-            if (!hint) return;
+            if (hint) {
+                const descricoes = {
+                    mensal: 'Cobra 1 parcela por ciclo mensal da vigência (sem duplicar na virada do mês).',
+                    pagamento_unico: 'Valor pago uma única vez para toda a validade do contrato (competência no mês inicial, sem repetir nos meses seguintes).',
+                    parcelado: 'Divide o valor total do contrato em parcelas com datas e valores personalizados (permite múltiplas parcelas no mesmo mês).',
+                    por_visita: 'Fatura individualmente a cada Ordem de Serviço concluída.',
+                    fechamento_periodo: 'Valor único fechado para todo o período contratado (lançado apenas no mês inicial).',
+                    fixo_anual: 'Cobra 1 parcela por ciclo anual de 12 meses a partir do início.',
+                };
+                hint.innerText = descricoes[modelo] || '';
+            }
+            toggleParcelamento();
+        }
 
-            const descricoes = {
-                mensal: 'Cobra 1 parcela por ciclo mensal da vigência (sem duplicar na virada do mês).',
-                pagamento_unico: 'Valor pago uma única vez para toda a validade do contrato (competência no mês inicial, sem repetir nos meses seguintes).',
-                por_visita: 'Fatura individualmente a cada Ordem de Serviço concluída.',
-                fechamento_periodo: 'Valor único fechado para todo o período contratado (lançado apenas no mês inicial).',
-                fixo_anual: 'Cobra 1 parcela por ciclo anual de 12 meses a partir do início.',
-            };
-            hint.innerText = descricoes[modelo] || '';
+        let parcelaIndex = 0;
+
+        function toggleParcelamento() {
+            const modelo = document.getElementById('modelo_cobranca')?.value || 'mensal';
+            const wrapper = document.getElementById('wrapper-parcelamento');
+            if (!wrapper) return;
+
+            const ehParcelado = modelo === 'parcelado';
+            wrapper.classList.toggle('hidden', !ehParcelado);
+
+            wrapper.querySelectorAll('.parcela-data, .parcela-valor').forEach(el => {
+                el.required = ehParcelado;
+                el.disabled = !ehParcelado;
+            });
+
+            if (ehParcelado) {
+                const tbody = document.getElementById('tbody-parcelas');
+                const primData = document.getElementById('gerador_primeira_data');
+                const dataInicio = document.getElementById('data_inicio');
+                if (primData && dataInicio && !primData.value) {
+                    primData.value = dataInicio.value;
+                }
+                if (tbody && tbody.children.length === 0) {
+                    gerarParcelasAutomaticas();
+                } else {
+                    atualizarResumoParcelas();
+                }
+            }
+        }
+
+        function atualizarVisibilidadeTabelaParcelas() {
+            const tbody = document.getElementById('tbody-parcelas');
+            const wrapper = document.getElementById('wrapper-tabela-parcelas');
+            const emptyState = document.getElementById('empty-parcelas');
+            if (!tbody || !wrapper || !emptyState) return;
+
+            const rows = tbody.querySelectorAll('.parcela-row');
+            rows.forEach((tr, idx) => {
+                const badgeNum = tr.querySelector('.parcela-numero');
+                if (badgeNum) badgeNum.textContent = (idx + 1) + 'ª';
+            });
+
+            if (rows.length > 0) {
+                wrapper.style.display = '';
+                emptyState.style.display = 'none';
+            } else {
+                wrapper.style.display = 'none';
+                emptyState.style.display = '';
+            }
+            atualizarResumoParcelas();
+        }
+
+        function adicionarLinhaParcela(dados = null) {
+            const tbody = document.getElementById('tbody-parcelas');
+            if (!tbody) return;
+
+            const modelo = document.getElementById('modelo_cobranca')?.value || 'mensal';
+            const ehParcelado = modelo === 'parcelado';
+            const defaultData = document.getElementById('data_inicio')?.value || new Date().toISOString().slice(0, 10);
+            const dataVal = dados && dados.data_vencimento ? dados.data_vencimento : defaultData;
+            const valorNum = dados && dados.valor !== undefined ? parseFloat(dados.valor) : 0;
+            const valorStr = isNaN(valorNum) ? '0,00' : formatarMoeda(valorNum);
+            const descVal = dados && dados.descricao ? dados.descricao.replace(/"/g, '&quot;') : '';
+            const idVal = dados && dados.id ? dados.id : '';
+            const paga = !!(dados && dados.paga);
+
+            const statusBadge = paga
+                ? '<span class="badge badge-success text-[10px]">Pago</span>'
+                : '<span class="badge badge-warning text-[10px]">Pendente</span>';
+
+            const acaoHtml = paga
+                ? '<span class="text-[10px]" style="color: var(--color-surface-400);" title="Parcela já liquidada no Caixa">Bloqueada</span>'
+                : `<button type="button" onclick="removerLinhaParcela(this)" class="btn btn-danger-soft btn-sm" title="Excluir parcela">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                        </svg>
+                    </button>`;
+
+            const tr = document.createElement('tr');
+            tr.className = 'parcela-row animate-fadeIn';
+            tr.dataset.paga = paga ? '1' : '0';
+            tr.innerHTML = `
+                <td class="font-bold text-white text-xs parcela-numero">1ª</td>
+                <td>
+                    <input type="hidden" name="parcelas[${parcelaIndex}][id]" value="${idVal}">
+                    <input type="date" name="parcelas[${parcelaIndex}][data_vencimento]" value="${dataVal}"
+                        class="form-input text-xs parcela-data ${paga ? 'opacity-70 cursor-not-allowed' : ''}"
+                        ${ehParcelado ? 'required' : 'disabled'} ${paga ? 'readonly' : ''} oninput="atualizarResumoParcelas()">
+                </td>
+                <td>
+                    <input type="text" name="parcelas[${parcelaIndex}][valor]" value="${valorStr}"
+                        class="form-input text-xs parcela-valor ${paga ? 'opacity-70 cursor-not-allowed' : ''}"
+                        placeholder="0,00" ${ehParcelado ? 'required' : 'disabled'} ${paga ? 'readonly' : ''} oninput="atualizarResumoParcelas()">
+                </td>
+                <td>
+                    <input type="text" name="parcelas[${parcelaIndex}][descricao]" value="${descVal}"
+                        class="form-input text-xs" placeholder="Ex: Entrada, Parcela mensal...">
+                </td>
+                <td class="text-center">${statusBadge}</td>
+                <td class="text-right">${acaoHtml}</td>
+            `;
+            tbody.appendChild(tr);
+            parcelaIndex++;
+            atualizarVisibilidadeTabelaParcelas();
+        }
+
+        function removerLinhaParcela(btn) {
+            btn.closest('tr').remove();
+            atualizarVisibilidadeTabelaParcelas();
+        }
+
+        function adicionarMesesIso(isoDate, meses) {
+            const parts = isoDate.split('-').map(Number);
+            const ano = parts[0], mes = parts[1] - 1, dia = parts[2];
+            const alvo = new Date(ano, mes + meses, 1);
+            const ultimoDia = new Date(alvo.getFullYear(), alvo.getMonth() + 1, 0).getDate();
+            alvo.setDate(Math.min(dia, ultimoDia));
+            const mm = String(alvo.getMonth() + 1).padStart(2, '0');
+            const dd = String(alvo.getDate()).padStart(2, '0');
+            return `${alvo.getFullYear()}-${mm}-${dd}`;
+        }
+
+        function adicionarDiasIso(isoDate, dias) {
+            const parts = isoDate.split('-').map(Number);
+            const d = new Date(parts[0], parts[1] - 1, parts[2] + dias);
+            const mm = String(d.getMonth() + 1).padStart(2, '0');
+            const dd = String(d.getDate()).padStart(2, '0');
+            return `${d.getFullYear()}-${mm}-${dd}`;
+        }
+
+        function obterTotalContratoAtual() {
+            let subtotal = 0;
+            document.querySelectorAll('#tbody-itens .item-row').forEach(row => {
+                const qtd = parseFloat(row.querySelector('.item-qtd')?.value) || 0;
+                const vlr = parseMoeda(row.querySelector('.item-vlr')?.value);
+                subtotal += (qtd * vlr);
+            });
+            const desconto = parseMoeda(document.getElementById('desconto')?.value);
+            return Math.max(0, round2(subtotal - desconto));
+        }
+
+        function gerarParcelasAutomaticas() {
+            const tbody = document.getElementById('tbody-parcelas');
+            if (!tbody) return;
+
+            if (tbody.querySelector('.parcela-row[data-paga="1"]')) {
+                alert('Este contrato já possui parcelas pagas no Fluxo de Caixa. Edite ou adicione manualmente as parcelas pendentes restantes.');
+                return;
+            }
+
+            const qtd = Math.max(1, Math.min(60, parseInt(document.getElementById('gerador_qtd_parcelas')?.value || '3', 10) || 1));
+            const primeiraData = document.getElementById('gerador_primeira_data')?.value
+                || document.getElementById('data_inicio')?.value
+                || new Date().toISOString().slice(0, 10);
+            const intervalo = document.getElementById('gerador_intervalo_dias')?.value || 'mensal';
+            const total = obterTotalContratoAtual();
+
+            tbody.innerHTML = '';
+
+            const totalCentavos = Math.round(total * 100);
+            const baseCentavos = Math.floor(totalCentavos / qtd);
+            let resto = totalCentavos - (baseCentavos * qtd);
+
+            for (let i = 0; i < qtd; i++) {
+                let centavosParcela = baseCentavos;
+                if (i === qtd - 1) {
+                    centavosParcela += resto;
+                }
+                const dataVenc = intervalo === 'mensal'
+                    ? adicionarMesesIso(primeiraData, i)
+                    : adicionarDiasIso(primeiraData, i * parseInt(intervalo, 10));
+
+                adicionarLinhaParcela({
+                    data_vencimento: dataVenc,
+                    valor: centavosParcela / 100,
+                    descricao: `Parcela ${i + 1}/${qtd}`
+                });
+            }
+        }
+
+        function atualizarResumoParcelas() {
+            const totalContrato = obterTotalContratoAtual();
+            let soma = 0;
+            document.querySelectorAll('#tbody-parcelas .parcela-valor').forEach(input => {
+                soma += parseMoeda(input.value);
+            });
+            soma = round2(soma);
+            const diff = round2(totalContrato - soma);
+
+            const elSoma = document.getElementById('resumo-soma-parcelas');
+            const elTotal = document.getElementById('resumo-total-contrato-parcelas');
+            const elBadge = document.getElementById('badge-status-parcelas');
+
+            if (elSoma) elSoma.innerText = 'R$ ' + formatarMoeda(soma);
+            if (elTotal) elTotal.innerText = 'R$ ' + formatarMoeda(totalContrato);
+            if (elBadge) {
+                if (document.querySelectorAll('#tbody-parcelas .parcela-row').length === 0) {
+                    elBadge.className = 'badge badge-neutral text-[11px]';
+                    elBadge.innerText = 'Aguardando parcelas';
+                } else if (Math.abs(diff) <= 0.01) {
+                    elBadge.className = 'badge badge-success text-[11px]';
+                    elBadge.innerText = 'Conferido (100% fechado)';
+                } else {
+                    elBadge.className = 'badge badge-warning text-[11px]';
+                    elBadge.innerText = `Diferença: R$ ${formatarMoeda(Math.abs(diff))}`;
+                }
+            }
         }
 
         function round2(num) {
@@ -995,14 +1286,28 @@
                     'periodicidade_dias' => $c->periodicidade_dias,
                     'observacoes' => $c->observacoes,
                 ])->values()->toArray();
+
+            $parcelasIniciais = old('parcelas')
+                ? array_values(old('parcelas'))
+                : $contrato->parcelas->map(fn($p) => [
+                    'id' => $p->id,
+                    'data_vencimento' => $p->data_vencimento?->toDateString(),
+                    'valor' => (float) $p->valor,
+                    'descricao' => $p->descricao,
+                    'paga' => $p->estaPaga(),
+                ])->values()->toArray();
         @endphp
         const produtosIniciais = @json($produtosIniciais);
         const comodatosIniciais = @json($comodatosIniciais);
+        const parcelasIniciais = @json($parcelasIniciais);
 
         document.addEventListener('DOMContentLoaded', () => {
             toggleVigencia();
             togglePeriodicidadeConfig();
             toggleNotaFiscal();
+            if (Array.isArray(parcelasIniciais) && parcelasIniciais.length > 0) {
+                parcelasIniciais.forEach(p => adicionarLinhaParcela(p));
+            }
             atualizarHintModeloCobranca();
             if (Array.isArray(produtosIniciais) && produtosIniciais.length > 0) {
                 produtosIniciais.forEach(p => adicionarLinhaProdutoContrato(p));

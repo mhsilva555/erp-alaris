@@ -23,6 +23,21 @@
 
                 <div class="flex flex-wrap items-center gap-2.5 sm:gap-3">
                     <form method="GET" action="{{ route('financeiro.fluxo') }}">
+                        @if ($busca !== '')
+                            <input type="hidden" name="busca" value="{{ $busca }}">
+                        @endif
+                        @if ($clienteId)
+                            <input type="hidden" name="cliente_id" value="{{ $clienteId }}">
+                        @endif
+                        @if ($contratoId)
+                            <input type="hidden" name="contrato_id" value="{{ $contratoId }}">
+                        @endif
+                        @if ($tipo)
+                            <input type="hidden" name="tipo" value="{{ $tipo }}">
+                        @endif
+                        @if ($status)
+                            <input type="hidden" name="status" value="{{ $status }}">
+                        @endif
                         <x-month-picker :value="$mes" />
                     </form>
 
@@ -185,13 +200,124 @@
             @endpermissao
         </div>
 
+        {{-- Barra de Filtros do Extrato --}}
+        <div class="card p-4 space-y-3">
+            <form method="GET" action="{{ route('financeiro.fluxo') }}"
+                class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+                <input type="hidden" name="mes" value="{{ $mes }}">
+
+                <div class="sm:col-span-2 lg:col-span-3 min-w-0">
+                    <label class="form-label text-[11px] mb-1" for="filtro_busca">Buscar lançamento</label>
+                    <div class="relative">
+                        <svg class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                            style="color: var(--color-surface-400);" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                        </svg>
+                        <input type="text" id="filtro_busca" name="busca" value="{{ $busca }}"
+                            placeholder="Descrição, categoria, nº contrato..." class="form-input w-full !pl-10">
+                    </div>
+                </div>
+
+                <div class="lg:col-span-3 min-w-0">
+                    <label class="form-label text-[11px] mb-1" for="filtro_cliente_id">Cliente</label>
+                    <select id="filtro_cliente_id" name="cliente_id" class="form-select w-full" onchange="this.form.submit()">
+                        <option value="">Todos os clientes...</option>
+                        @foreach ($clientes as $cli)
+                            <option value="{{ $cli->id }}" {{ (string) $clienteId === (string) $cli->id ? 'selected' : '' }}>
+                                {{ $cli->nome }}
+                            </option>
+                        @endforeach
+                    </select>
+                </div>
+
+                <div class="lg:col-span-3 min-w-0">
+                    <label class="form-label text-[11px] mb-1" for="filtro_contrato_id">Contrato</label>
+                    <select id="filtro_contrato_id" name="contrato_id" class="form-select w-full" onchange="this.form.submit()">
+                        <option value="">Todos os contratos...</option>
+                        @foreach ($contratosFiltro as $ctr)
+                            <option value="{{ $ctr->id }}" {{ (string) $contratoId === (string) $ctr->id ? 'selected' : '' }}>
+                                #{{ $ctr->numero }} — {{ $ctr->cliente?->nome ?? 'Cliente' }}
+                            </option>
+                        @endforeach
+                    </select>
+                </div>
+
+                <div class="lg:col-span-1 min-w-0">
+                    <label class="form-label text-[11px] mb-1" for="filtro_tipo">Tipo</label>
+                    <select id="filtro_tipo" name="tipo" class="form-select w-full" onchange="this.form.submit()">
+                        <option value="">Todos</option>
+                        <option value="receita" {{ $tipo === 'receita' ? 'selected' : '' }}>Receita</option>
+                        <option value="despesa" {{ $tipo === 'despesa' ? 'selected' : '' }}>Despesa</option>
+                    </select>
+                </div>
+
+                <div class="lg:col-span-2 min-w-0">
+                    <label class="form-label text-[11px] mb-1" for="filtro_status">Status</label>
+                    <select id="filtro_status" name="status" class="form-select w-full" onchange="this.form.submit()">
+                        <option value="">Todos os status</option>
+                        <option value="pendente" {{ $status === 'pendente' ? 'selected' : '' }}>Pendente</option>
+                        <option value="pago" {{ $status === 'pago' ? 'selected' : '' }}>Pago</option>
+                        <option value="cancelado" {{ $status === 'cancelado' ? 'selected' : '' }}>Cancelado</option>
+                    </select>
+                </div>
+
+                <div class="sm:col-span-2 lg:col-span-12 flex flex-wrap items-center justify-between gap-3 pt-2 border-t"
+                    style="border-color: var(--color-surface-800);">
+                    <label class="flex items-center gap-2 cursor-pointer text-xs text-white select-none">
+                        <input type="checkbox" name="todos_meses" value="1"
+                            {{ $todosMeses ? 'checked' : '' }} onchange="this.form.submit()"
+                            class="form-checkbox rounded">
+                        <span>Listar em todos os meses (ignorar filtro do mês selecionado)</span>
+                    </label>
+
+                    <div class="flex items-center gap-2">
+                        @if ($temFiltroAtivo)
+                            <a href="{{ route('financeiro.fluxo', ['mes' => $mes]) }}"
+                                class="btn btn-outline btn-sm py-2 px-2.5 text-xs shrink-0" title="Limpar filtros">
+                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                        d="M6 18L18 6M6 6l12 12" />
+                                </svg>
+                                <span>Limpar filtros</span>
+                            </a>
+                        @endif
+                        <button type="submit" class="btn btn-secondary btn-sm text-xs shrink-0">
+                            Filtrar
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+
         {{-- Transactions Table --}}
         <div class="card overflow-hidden">
-            <div class="card-header">
-                <h3 class="text-sm font-semibold text-white">Extrato de Movimentações —
-                    {{ \Carbon\Carbon::parse($mes . '-01')->translatedFormat('F \d\e Y') }}</h3>
+            <div class="card-header flex-wrap gap-2">
+                <div class="flex items-center gap-2 flex-wrap">
+                    <h3 class="text-sm font-semibold text-white">
+                        Extrato de Movimentações —
+                        {{ $todosMeses ? 'Todo o Histórico' : \Carbon\Carbon::parse($mes . '-01')->translatedFormat('F \d\e Y') }}
+                    </h3>
+                    @if ($temFiltroAtivo)
+                        <span class="badge badge-info text-[10px]">Filtro ativo</span>
+                    @endif
+                </div>
                 <span class="badge badge-neutral">{{ $movimentacoes->total() }} lançamentos</span>
             </div>
+
+            @if ($temFiltroAtivo && $resumoFiltrado)
+                <div class="px-4 sm:px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-3 text-xs"
+                    style="background: var(--color-surface-950); border-color: var(--color-surface-800);">
+                    <span class="font-medium" style="color: var(--color-surface-400);">
+                        Totais dos lançamentos filtrados ({{ $movimentacoes->total() }}):
+                    </span>
+                    <div class="flex flex-wrap items-center gap-4">
+                        <span>Receitas: <strong class="text-emerald-400">+ R$ {{ number_format($resumoFiltrado['receitas'], 2, ',', '.') }}</strong></span>
+                        <span>Despesas: <strong class="text-rose-400">- R$ {{ number_format($resumoFiltrado['despesas'], 2, ',', '.') }}</strong></span>
+                        <span>Saldo do Filtro: <strong class="{{ $resumoFiltrado['saldo'] >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">R$ {{ number_format($resumoFiltrado['saldo'], 2, ',', '.') }}</strong></span>
+                    </div>
+                </div>
+            @endif
 
             @if ($movimentacoes->isEmpty())
                 <div class="empty-state">
@@ -202,14 +328,22 @@
                         </svg>
                     </div>
                     <h4 class="empty-state-title">Nenhuma movimentação registrada</h4>
-                    <p class="empty-state-desc">Não há receitas ou despesas lançadas no período selecionado.</p>
-                    @permissao('financeiro.criar')
-                        <button type="button"
-                            onclick="document.getElementById('modal-novo-lancamento').classList.remove('hidden')"
-                            class="btn btn-primary btn-sm mt-3">
-                            Cadastrar Lançamento
-                        </button>
-                    @endpermissao
+                    <p class="empty-state-desc">
+                        {{ $temFiltroAtivo ? 'Nenhum lançamento encontrado para os filtros selecionados.' : 'Não há receitas ou despesas lançadas no período selecionado.' }}
+                    </p>
+                    @if ($temFiltroAtivo)
+                        <a href="{{ route('financeiro.fluxo', ['mes' => $mes]) }}" class="btn btn-secondary btn-sm mt-3">
+                            Limpar Filtros
+                        </a>
+                    @else
+                        @permissao('financeiro.criar')
+                            <button type="button"
+                                onclick="document.getElementById('modal-novo-lancamento').classList.remove('hidden')"
+                                class="btn btn-primary btn-sm mt-3">
+                                Cadastrar Lançamento
+                            </button>
+                        @endpermissao
+                    @endif
                 </div>
             @else
                 {{-- Barra de Ações em Massa (visível ao selecionar itens) --}}

@@ -507,18 +507,18 @@
                                         </span>
                                     </td>
                                     <td class="text-right font-bold text-emerald-400 whitespace-nowrap">
-                                        R$ {{ number_format($ctr->valor_total, 2, ',', '.') }}
+                                        R$ {{ number_format($ctr->receitaNoPeriodo ?? $ctr->valor_total, 2, ',', '.') }}
                                     </td>
                                     <td class="text-right text-amber-400 text-xs whitespace-nowrap">
                                         @if ($ctr->exige_nota_fiscal && $ctr->percentual_imposto > 0)
-                                            R$ {{ number_format($ctr->valorImposto(), 2, ',', '.') }}
+                                            R$ {{ number_format($ctr->impostoNoPeriodo ?? $ctr->valorImposto(), 2, ',', '.') }}
                                             <span class="text-[10px] text-slate-400 block">({{ number_format($ctr->percentual_imposto, 1) }}%)</span>
                                         @else
                                             <span style="color: var(--color-surface-500);">Isento</span>
                                         @endif
                                     </td>
                                     <td class="text-right font-semibold text-white text-xs whitespace-nowrap">
-                                        R$ {{ number_format($ctr->valorLiquidoDisponivel(), 2, ',', '.') }}
+                                        R$ {{ number_format($ctr->verbaLiquidaNoPeriodo ?? $ctr->valorLiquidoDisponivel(), 2, ',', '.') }}
                                     </td>
                                     <td class="text-right text-xs whitespace-nowrap text-rose-400 font-medium">
                                         R$ {{ number_format($ctr->custoExecutado, 2, ',', '.') }}
@@ -667,7 +667,7 @@
                                         @if ($statusRec === 'contrato')
                                             <span class="badge badge-info text-[10px] py-0.5 px-2 inline-flex items-center gap-1"
                                                 title="Receita faturada diretamente no contrato">
-                                                {{ $vis->contrato?->ehAtendimentoUnico() ? 'Pontual CTR' : ($vis->contrato?->ehCobrancaUnica() ? 'Pgto Único CTR' : 'Mensalidade CTR') }}
+                                                {{ $vis->contrato?->ehAtendimentoUnico() ? 'Pontual CTR' : ($vis->contrato?->ehParcelado() ? 'Parcelado CTR' : ($vis->contrato?->ehCobrancaUnica() ? 'Pgto Único CTR' : 'Mensalidade CTR')) }}
                                             </span>
                                         @elseif ($statusRec === 'pago')
                                             <span

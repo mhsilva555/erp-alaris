@@ -542,3 +542,451 @@ test('contrato mensal determinado de 2 meses gera exatamente 2 parcelas e por vi
 
     expect($datasAnual)->toBe(['2026-12-01']);
 });
+
+test('contrato parcelado flexivel permite multiplas parcelas no mesmo mes e alinha fluxo de caixa, dre e pdf', function () {
+    $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+
+    $cliente = Cliente::create([
+        'nome' => 'Indústria Delta',
+        'cidade' => 'Imperatriz',
+        'estado' => 'MA',
+    ]);
+
+    $tecnico = Tecnico::create([
+        'nome' => 'Marcos Técnico',
+        'valor_diaria_padrao' => 50.00,
+        'ativo' => true,
+    ]);
+
+    // Contrato de 90 dias (10/12/2026 a 10/03/2027), total R$ 1.800,00:
+    // 2 parcelas em Dezembro/2026 (R$ 800,00 + R$ 500,00) e 1 parcela em Janeiro/2027 (R$ 500,00)
+    $response = $this->actingAs($admin)->post(route('contratos.store'), [
+        'numero' => 'CTR-2026-PARC-01',
+        'cliente_id' => $cliente->id,
+        'titulo' => 'Contrato 90 Dias Parcelamento Flexível',
+        'status' => Contrato::STATUS_ATIVO,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-10',
+        'data_fim' => '2027-03-10',
+        'periodicidade' => Contrato::PERIODICIDADE_SEMANAL,
+        'dia_semana' => 4,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_PARCELADO,
+        'itens' => [
+            [
+                'descricao' => 'Controle Trimestral Completo',
+                'tipo_servico' => 'controle_pragas',
+                'quantidade' => 1,
+                'valor_unitario' => '1.800,00',
+            ],
+        ],
+        'parcelas' => [
+            [
+                'data_vencimento' => '2026-12-10',
+                'valor' => '800,00',
+                'descricao' => 'Entrada',
+            ],
+            [
+                'data_vencimento' => '2026-12-25',
+                'valor' => '500,00',
+                'descricao' => 'Reforço Dezembro',
+            ],
+            [
+                'data_vencimento' => '2027-01-25',
+                'valor' => '500,00',
+                'descricao' => 'Parcela Final',
+            ],
+        ],
+    ]);
+
+    $response->assertSessionHasNoErrors();
+    $contrato = Contrato::where('numero', 'CTR-2026-PARC-01')->firstOrFail();
+
+    expect($contrato->parcelas)->toHaveCount(3);
+
+    $movs = MovimentacaoFinanceira::where('contrato_id', $contrato->id)
+        ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
+        ->orderBy('data_vencimento')
+        ->get();
+
+    expect($movs)->toHaveCount(3);
+    expect($movs->pluck('valor')->map(fn ($v) => (float) $v)->all())->toBe([800.0, 500.0, 500.0]);
+    expect($movs->pluck('data_vencimento')->map->toDateString()->all())->toBe(['2026-12-10', '2026-12-25', '2027-01-25']);
+
+    // Fluxo de Caixa Dezembro/2026 exibe as 2 parcelas (total R$ 1.300,00)
+    $fluxoDez = $this->actingAs($admin)->get(route('financeiro.fluxo', ['mes' => '2026-12']));
+    $fluxoDez->assertOk();
+    $fluxoDez->assertSee('Parcela 1/3 Contrato #CTR-2026-PARC-01');
+    $fluxoDez->assertSee('Parcela 2/3 Contrato #CTR-2026-PARC-01');
+    $fluxoDez->assertSee('1.300,00');
+
+    // Fluxo de Caixa Janeiro/2027 exibe a 3ª parcela (R$ 500,00)
+    $fluxoJan = $this->actingAs($admin)->get(route('financeiro.fluxo', ['mes' => '2027-01']));
+    $fluxoJan->assertOk();
+    $fluxoJan->assertSee('Parcela 3/3 Contrato #CTR-2026-PARC-01');
+    $fluxoJan->assertSee('500,00');
+
+    // Fluxo de Caixa Fevereiro/2027 não exibe parcelas do contrato
+    $fluxoFev = $this->actingAs($admin)->get(route('financeiro.fluxo', ['mes' => '2027-02']));
+    $fluxoFev->assertOk();
+    $fluxoFev->assertDontSee('parcela_contrato');
+    $fluxoFev->assertDontSee('Parcela 1/3 Contrato #CTR-2026-PARC-01');
+
+    // DRE Dezembro/2026 apura R$ 1.300,00 (soma das 2 parcelas do mês) e Janeiro/2027 apura R$ 500,00
+    $dreDez = $this->actingAs($admin)->get(route('financeiro.relatorio', ['mes' => '2026-12']));
+    $dreDez->assertOk();
+    $dreDez->assertSee('1.300,00');
+
+    $dreJan = $this->actingAs($admin)->get(route('financeiro.relatorio', ['mes' => '2027-01']));
+    $dreJan->assertOk();
+    $dreJan->assertSee('500,00');
+
+    $dreFev = $this->actingAs($admin)->get(route('financeiro.relatorio', ['mes' => '2027-02']));
+    $dreFev->assertOk();
+    $dreFev->assertDontSee('CTR-2026-PARC-01');
+
+    // OS vinculada ao contrato parcelado não gera receita duplicada
+    $this->actingAs($admin)->post(route('visitas.store'), [
+        'cliente_id' => $cliente->id,
+        'contrato_id' => $contrato->id,
+        'tecnico_id' => $tecnico->id,
+        'data_hora' => '2026-12-17 09:00:00',
+        'status' => Visita::STATUS_CONCLUIDA,
+        'tipo_visita' => Visita::TIPO_VISITA_EXECUCAO,
+        'tipo_servico' => 'controle_pragas',
+        'valor_cobrado' => '1800,00',
+        'custo_mao_de_obra' => '50,00',
+    ])->assertSessionHasNoErrors();
+
+    $visita = Visita::where('contrato_id', $contrato->id)->firstOrFail();
+    expect((float) $visita->valor_cobrado)->toBe(0.0);
+
+    // PDF exibe cronograma de pagamento
+    $pdfHtml = $this->actingAs($admin)->get(route('contratos.pdf', $contrato));
+    $pdfHtml->assertOk();
+    $pdfHtml->assertSee('Cronograma de Pagamento (3x)');
+    $pdfHtml->assertSee('10/12/2026');
+    $pdfHtml->assertSee('25/12/2026');
+    $pdfHtml->assertSee('25/01/2027');
+});
+
+test('contrato parcelado valida soma das parcelas, protege parcelas pagas e ativa proposta com parcelas', function () {
+    $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+
+    $cliente = Cliente::create([
+        'nome' => 'Comércio Paulista',
+        'cidade' => 'Imperatriz',
+        'estado' => 'MA',
+    ]);
+
+    // 1. Rejeita criação quando soma das parcelas não bate com o valor total
+    $invalidResp = $this->actingAs($admin)->post(route('contratos.store'), [
+        'numero' => 'CTR-PARC-ERR',
+        'cliente_id' => $cliente->id,
+        'status' => Contrato::STATUS_ATIVO,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-01',
+        'data_fim' => '2027-02-28',
+        'periodicidade' => Contrato::PERIODICIDADE_MENSAL,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_PARCELADO,
+        'itens' => [
+            [
+                'descricao' => 'Serviço 90 dias',
+                'tipo_servico' => 'controle_pragas',
+                'quantidade' => 1,
+                'valor_unitario' => '1.000,00',
+            ],
+        ],
+        'parcelas' => [
+            ['data_vencimento' => '2026-12-10', 'valor' => '400,00'],
+            ['data_vencimento' => '2027-01-10', 'valor' => '400,00'],
+        ],
+    ]);
+
+    $invalidResp->assertSessionHasErrors('parcelas');
+
+    // 2. Proposta parcelada não gera movimentações até ser ativada
+    $this->actingAs($admin)->post(route('contratos.store'), [
+        'numero' => 'PROP-PARC-01',
+        'cliente_id' => $cliente->id,
+        'status' => Contrato::STATUS_PROPOSTA,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-01',
+        'data_fim' => '2027-02-28',
+        'periodicidade' => Contrato::PERIODICIDADE_MENSAL,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_PARCELADO,
+        'itens' => [
+            [
+                'descricao' => 'Serviço 90 dias',
+                'tipo_servico' => 'controle_pragas',
+                'quantidade' => 1,
+                'valor_unitario' => '900,00',
+            ],
+        ],
+        'parcelas' => [
+            ['data_vencimento' => '2026-12-05', 'valor' => '300,00'],
+            ['data_vencimento' => '2026-12-20', 'valor' => '300,00'],
+            ['data_vencimento' => '2027-01-15', 'valor' => '300,00'],
+        ],
+    ])->assertSessionHasNoErrors();
+
+    $proposta = Contrato::where('numero', 'PROP-PARC-01')->firstOrFail();
+    expect($proposta->parcelas)->toHaveCount(3);
+    expect(MovimentacaoFinanceira::where('contrato_id', $proposta->id)->count())->toBe(0);
+
+    // Ao aprovar/ativar, gera as 3 movimentações no caixa
+    $this->actingAs($admin)->post(route('contratos.ativar', $proposta))->assertSessionHasNoErrors();
+    expect(MovimentacaoFinanceira::where('contrato_id', $proposta->id)->count())->toBe(3);
+
+    // 3. Liquida a 1ª parcela e verifica bloqueio na tentativa de alterar/excluir a parcela paga
+    $proposta->load('parcelas.movimentacao');
+    $parcela1 = $proposta->parcelas->first();
+    $parcela2 = $proposta->parcelas->get(1);
+    $parcela3 = $proposta->parcelas->get(2);
+
+    $parcela1->movimentacao->update([
+        'status' => MovimentacaoFinanceira::STATUS_PAGO,
+        'data_pagamento' => '2026-12-05',
+    ]);
+
+    $blockedEdit = $this->actingAs($admin)->put(route('contratos.update', $proposta), [
+        'numero' => 'PROP-PARC-01',
+        'cliente_id' => $cliente->id,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-01',
+        'data_fim' => '2027-02-28',
+        'periodicidade' => Contrato::PERIODICIDADE_MENSAL,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_PARCELADO,
+        'parcelas_presente' => '1',
+        'itens' => [
+            [
+                'descricao' => 'Serviço 90 dias',
+                'tipo_servico' => 'controle_pragas',
+                'quantidade' => 1,
+                'valor_unitario' => '900,00',
+            ],
+        ],
+        'parcelas' => [
+            ['id' => $parcela1->id, 'data_vencimento' => '2026-12-05', 'valor' => '200,00'],
+            ['id' => $parcela2->id, 'data_vencimento' => '2026-12-20', 'valor' => '350,00'],
+            ['id' => $parcela3->id, 'data_vencimento' => '2027-01-15', 'valor' => '350,00'],
+        ],
+    ]);
+
+    $blockedEdit->assertSessionHasErrors('parcelas');
+
+    // Mas permite alterar as parcelas pendentes mantendo a parcela paga intacta
+    $validEdit = $this->actingAs($admin)->put(route('contratos.update', $proposta), [
+        'numero' => 'PROP-PARC-01',
+        'cliente_id' => $cliente->id,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-01',
+        'data_fim' => '2027-02-28',
+        'periodicidade' => Contrato::PERIODICIDADE_MENSAL,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_PARCELADO,
+        'parcelas_presente' => '1',
+        'itens' => [
+            [
+                'descricao' => 'Serviço 90 dias',
+                'tipo_servico' => 'controle_pragas',
+                'quantidade' => 1,
+                'valor_unitario' => '900,00',
+            ],
+        ],
+        'parcelas' => [
+            ['id' => $parcela1->id, 'data_vencimento' => '2026-12-05', 'valor' => '300,00'],
+            ['id' => $parcela2->id, 'data_vencimento' => '2026-12-22', 'valor' => '250,00'],
+            ['id' => $parcela3->id, 'data_vencimento' => '2027-02-10', 'valor' => '350,00'],
+        ],
+    ]);
+
+    $validEdit->assertSessionHasNoErrors();
+    $parcela2->refresh();
+    $parcela3->refresh();
+    expect((float) $parcela2->valor)->toBe(250.0);
+    expect($parcela2->data_vencimento->toDateString())->toBe('2026-12-22');
+    expect((float) $parcela3->valor)->toBe(350.0);
+    expect($parcela3->data_vencimento->toDateString())->toBe('2027-02-10');
+});
+
+test('bloqueia conversao de contrato com receita paga para parcelado e preserva lancamentos manuais avulsos', function () {
+    $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+
+    $cliente = Cliente::create([
+        'nome' => 'Empresa Blindagem',
+        'cidade' => 'Imperatriz',
+        'estado' => 'MA',
+    ]);
+
+    $contrato = Contrato::create([
+        'numero' => 'CTR-BLIND-01',
+        'cliente_id' => $cliente->id,
+        'status' => Contrato::STATUS_ATIVO,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-01',
+        'data_fim' => '2027-02-28',
+        'periodicidade' => Contrato::PERIODICIDADE_MENSAL,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_PAGAMENTO_UNICO,
+        'valor_total' => 900.00,
+    ]);
+
+    $movPaga = $contrato->sincronizarMovimentacaoMes('2026-12');
+    $movPaga->update([
+        'status' => MovimentacaoFinanceira::STATUS_PAGO,
+        'data_pagamento' => '2026-12-02',
+    ]);
+
+    // Tenta converter para parcelado após receita já estar liquidada -> bloqueado
+    $resp = $this->actingAs($admin)->put(route('contratos.update', $contrato), [
+        'numero' => 'CTR-BLIND-01',
+        'cliente_id' => $cliente->id,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-01',
+        'data_fim' => '2027-02-28',
+        'periodicidade' => Contrato::PERIODICIDADE_MENSAL,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_PARCELADO,
+        'parcelas_presente' => '1',
+        'itens' => [
+            [
+                'descricao' => 'Serviço',
+                'tipo_servico' => 'controle_pragas',
+                'quantidade' => 1,
+                'valor_unitario' => '900,00',
+            ],
+        ],
+        'parcelas' => [
+            ['data_vencimento' => '2026-12-10', 'valor' => '450,00'],
+            ['data_vencimento' => '2027-01-10', 'valor' => '450,00'],
+        ],
+    ]);
+
+    $resp->assertSessionHasErrors('modelo_cobranca');
+
+    // Lançamento manual avulso vinculado ao contrato não é removido na reconciliação
+    $movManual = MovimentacaoFinanceira::create([
+        'contrato_id' => $contrato->id,
+        'cliente_id' => $cliente->id,
+        'tipo' => MovimentacaoFinanceira::TIPO_RECEITA,
+        'categoria' => 'taxa_extra_manual',
+        'descricao' => 'Taxa adicional combinada',
+        'valor' => 75.00,
+        'data_competencia' => '2026-12-15',
+        'data_vencimento' => '2026-12-15',
+        'status' => MovimentacaoFinanceira::STATUS_PENDENTE,
+    ]);
+
+    $contrato->reconciliarMovimentacoesFinanceiras();
+    expect(MovimentacaoFinanceira::find($movManual->id))->not->toBeNull();
+});
+
+test('fluxo de caixa permite filtrar lancamentos por cliente, contrato, tipo, status, busca e todo o historico', function () {
+    $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+
+    $clienteA = Cliente::create(['nome' => 'Alpha Alimentos', 'cidade' => 'Imperatriz', 'estado' => 'MA']);
+    $clienteB = Cliente::create(['nome' => 'Beta Logística', 'cidade' => 'Imperatriz', 'estado' => 'MA']);
+    $tecnico = Tecnico::create(['nome' => 'João Técnico', 'valor_diaria_padrao' => 50.00, 'ativo' => true]);
+
+    $contratoA = Contrato::create([
+        'numero' => 'CTR-FILTRO-A',
+        'cliente_id' => $clienteA->id,
+        'status' => Contrato::STATUS_ATIVO,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-01',
+        'data_fim' => '2027-02-28',
+        'periodicidade' => Contrato::PERIODICIDADE_MENSAL,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_PARCELADO,
+        'valor_total' => 700.00,
+    ]);
+
+    $parcelaDez = $contratoA->parcelas()->create([
+        'numero_parcela' => 1,
+        'descricao' => 'Parcela Dezembro',
+        'valor' => 300.00,
+        'data_vencimento' => '2026-12-10',
+    ]);
+    $parcelaJan = $contratoA->parcelas()->create([
+        'numero_parcela' => 2,
+        'descricao' => 'Parcela Janeiro',
+        'valor' => 400.00,
+        'data_vencimento' => '2027-01-10',
+    ]);
+    $contratoA->reconciliarMovimentacoesFinanceiras();
+
+    $contratoB = Contrato::create([
+        'numero' => 'CTR-FILTRO-B',
+        'cliente_id' => $clienteB->id,
+        'status' => Contrato::STATUS_ATIVO,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-01',
+        'data_fim' => '2026-12-31',
+        'periodicidade' => Contrato::PERIODICIDADE_UNICO,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_PAGAMENTO_UNICO,
+        'valor_total' => 950.00,
+    ]);
+    $contratoB->reconciliarMovimentacoesFinanceiras();
+
+    // OS vinculada ao contratoA gerando despesa de diária
+    $visitaA = Visita::create([
+        'cliente_id' => $clienteA->id,
+        'contrato_id' => $contratoA->id,
+        'tecnico_id' => $tecnico->id,
+        'data_hora' => '2026-12-12 09:00:00',
+        'status' => Visita::STATUS_CONCLUIDA,
+        'tipo_visita' => Visita::TIPO_VISITA_EXECUCAO,
+        'tipo_servico' => 'controle_pragas',
+        'valor_cobrado' => 0.00,
+        'custo_mao_de_obra' => 50.00,
+    ]);
+    MovimentacaoFinanceira::create([
+        'visita_id' => $visitaA->id,
+        'tipo' => MovimentacaoFinanceira::TIPO_DESPESA,
+        'categoria' => 'mao_de_obra',
+        'descricao' => "Diária Técnico OS #{$visitaA->id} - João Técnico",
+        'valor' => 50.00,
+        'data_competencia' => '2026-12-12',
+        'status' => MovimentacaoFinanceira::STATUS_PAGO,
+        'data_pagamento' => '2026-12-12',
+    ]);
+
+    // 1. Filtra por cliente A em Dezembro/2026 -> mostra parcela do contrato A e diária da OS do cliente A, e NÃO mostra contrato B
+    $respCliente = $this->actingAs($admin)->get(route('financeiro.fluxo', [
+        'mes' => '2026-12',
+        'cliente_id' => $clienteA->id,
+    ]));
+    $respCliente->assertOk();
+    $respCliente->assertSee('Parcela 1/2 Contrato #CTR-FILTRO-A');
+    $respCliente->assertSee("Diária Técnico OS #{$visitaA->id}");
+    $respCliente->assertDontSee('Pagamento Único Contrato #CTR-FILTRO-B');
+    $respCliente->assertSee('250,00'); // Saldo do filtro: 300 - 50
+
+    // 2. Filtra por contrato A com todos_meses=1 -> lista parcelas de Dezembro e Janeiro juntas
+    $respContratoHistorico = $this->actingAs($admin)->get(route('financeiro.fluxo', [
+        'mes' => '2026-12',
+        'contrato_id' => $contratoA->id,
+        'todos_meses' => '1',
+        'tipo' => 'receita',
+    ]));
+    $respContratoHistorico->assertOk();
+    $respContratoHistorico->assertSee('Parcela 1/2 Contrato #CTR-FILTRO-A');
+    $respContratoHistorico->assertSee('Parcela 2/2 Contrato #CTR-FILTRO-A');
+    $respContratoHistorico->assertSee('700,00'); // Soma das 2 receitas do contrato
+    $respContratoHistorico->assertDontSee("Diária Técnico OS #{$visitaA->id}");
+
+    // 3. Filtra por status=pago e busca textual
+    $respPago = $this->actingAs($admin)->get(route('financeiro.fluxo', [
+        'mes' => '2026-12',
+        'status' => 'pago',
+        'busca' => 'João Técnico',
+    ]));
+    $respPago->assertOk();
+    $respPago->assertSee("Diária Técnico OS #{$visitaA->id}");
+    $respPago->assertDontSee('Parcela 1/2 Contrato #CTR-FILTRO-A');
+});

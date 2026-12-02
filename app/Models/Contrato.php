@@ -86,6 +86,8 @@ class Contrato extends Model
 
     public const MODELO_PAGAMENTO_UNICO = 'pagamento_unico';
 
+    public const MODELO_PARCELADO = 'parcelado';
+
     public const MODELO_POR_VISITA = 'por_visita';
 
     public const MODELO_FECHAMENTO_PERIODO = 'fechamento_periodo';
@@ -95,9 +97,19 @@ class Contrato extends Model
     public const MODELOS_COBRANCA = [
         self::MODELO_MENSAL => 'Mensalidade Fixa',
         self::MODELO_PAGAMENTO_UNICO => 'Pagamento Único',
+        self::MODELO_PARCELADO => 'Parcelado (Personalizado)',
         self::MODELO_POR_VISITA => 'Por Visita Executada',
         self::MODELO_FECHAMENTO_PERIODO => 'Fechamento por Período',
         self::MODELO_FIXO_ANUAL => 'Anual Fixo',
+    ];
+
+    public const CATEGORIAS_RECEITA_AUTOMATICA = [
+        'mensalidade_contrato',
+        'pagamento_unico_contrato',
+        'servico_pontual_contrato',
+        'fechamento_contrato',
+        'anuidade_contrato',
+        'parcela_contrato',
     ];
 
     // Dias da semana
@@ -194,6 +206,11 @@ class Contrato extends Model
     public function movimentacoes(): HasMany
     {
         return $this->hasMany(MovimentacaoFinanceira::class);
+    }
+
+    public function parcelas(): HasMany
+    {
+        return $this->hasMany(ContratoParcela::class)->orderBy('numero_parcela')->orderBy('data_vencimento');
     }
 
     public function comodatos(): HasMany
@@ -408,14 +425,77 @@ class Contrato extends Model
         }), 2);
     }
 
+    public function valorFaturadoNoPeriodo(Carbon $inicio, Carbon $fim): float
+    {
+        if (! $this->estaAtivo() || (float) $this->valor_total <= 0 || ! $this->cobrancaCentralizada()) {
+            return 0.00;
+        }
+
+        if ($this->ehParcelado()) {
+            if ($this->relationLoaded('parcelas')) {
+                return round((float) $this->parcelas->filter(function (ContratoParcela $p) use ($inicio, $fim) {
+                    return $p->data_vencimento
+                        && $p->data_vencimento->toDateString() >= $inicio->toDateString()
+                        && $p->data_vencimento->toDateString() <= $fim->toDateString();
+                })->sum('valor'), 2);
+            }
+
+            return round((float) $this->parcelas()
+                ->whereDate('data_vencimento', '>=', $inicio->toDateString())
+                ->whereDate('data_vencimento', '<=', $fim->toDateString())
+                ->sum('valor'), 2);
+        }
+
+        if ($inicio->isSameMonth($fim)) {
+            return $this->deveGerarFaturamentoNoMes($inicio) ? (float) $this->valor_total : 0.00;
+        }
+
+        if ($inicio->diffInDays($fim) <= 7) {
+            return ($this->deveGerarFaturamentoNoMes($inicio) || $this->deveGerarFaturamentoNoMes($fim))
+                ? (float) $this->valor_total
+                : 0.00;
+        }
+
+        $total = 0.00;
+        $cursor = $inicio->copy()->startOfMonth();
+        $limite = $fim->copy()->startOfMonth();
+        while ($cursor->lte($limite)) {
+            if ($this->deveGerarFaturamentoNoMes($cursor)) {
+                $total += (float) $this->valor_total;
+            }
+            $cursor->addMonthNoOverflow();
+        }
+
+        return round($total, 2);
+    }
+
+    public function impostoNoPeriodo(Carbon $inicio, Carbon $fim): float
+    {
+        if (! $this->exige_nota_fiscal || (float) $this->percentual_imposto <= 0) {
+            return 0.00;
+        }
+
+        return round($this->valorFaturadoNoPeriodo($inicio, $fim) * ((float) $this->percentual_imposto / 100), 2);
+    }
+
+    public function valorLiquidoNoPeriodo(Carbon $inicio, Carbon $fim): float
+    {
+        return round($this->valorFaturadoNoPeriodo($inicio, $fim) - $this->impostoNoPeriodo($inicio, $fim), 2);
+    }
+
     public function saldoVerbaNoPeriodo(Carbon $inicio, Carbon $fim): float
     {
-        return round($this->valorLiquidoDisponivel() - $this->custoTotalVisitasNoPeriodo($inicio, $fim), 2);
+        return round($this->valorLiquidoNoPeriodo($inicio, $fim) - $this->custoTotalVisitasNoPeriodo($inicio, $fim), 2);
     }
 
     public function ehAtendimentoUnico(): bool
     {
         return $this->periodicidade === self::PERIODICIDADE_UNICO;
+    }
+
+    public function ehParcelado(): bool
+    {
+        return $this->modelo_cobranca === self::MODELO_PARCELADO;
     }
 
     public function ehCobrancaUnica(): bool
@@ -431,6 +511,7 @@ class Contrato extends Model
         return $this->ehAtendimentoUnico() || in_array($this->modelo_cobranca, [
             self::MODELO_MENSAL,
             self::MODELO_PAGAMENTO_UNICO,
+            self::MODELO_PARCELADO,
             self::MODELO_FIXO_ANUAL,
             self::MODELO_FECHAMENTO_PERIODO,
         ], true);
@@ -452,6 +533,21 @@ class Contrato extends Model
 
         $inicioMes = $mesRef->copy()->startOfMonth();
         $fimMes = $mesRef->copy()->endOfMonth();
+
+        if ($this->ehParcelado()) {
+            if ($this->relationLoaded('parcelas')) {
+                return $this->parcelas->contains(function (ContratoParcela $p) use ($inicioMes, $fimMes) {
+                    return $p->data_vencimento
+                        && $p->data_vencimento->toDateString() >= $inicioMes->toDateString()
+                        && $p->data_vencimento->toDateString() <= $fimMes->toDateString();
+                });
+            }
+
+            return $this->parcelas()
+                ->whereDate('data_vencimento', '>=', $inicioMes->toDateString())
+                ->whereDate('data_vencimento', '<=', $fimMes->toDateString())
+                ->exists();
+        }
 
         // Se o contrato começa após este mês, não gera
         if (! $this->data_inicio || $this->data_inicio->gt($fimMes)) {
@@ -514,10 +610,15 @@ class Contrato extends Model
         $inicioMes = $mesRef->copy()->startOfMonth();
         $fimMes = $mesRef->copy()->endOfMonth();
 
+        if ($this->ehParcelado() && $this->estaAtivo()) {
+            return $this->sincronizarParcelasNoMes($mesRef);
+        }
+
         if (! $this->deveGerarFaturamentoNoMes($mesRef)) {
             MovimentacaoFinanceira::where('contrato_id', $this->id)
                 ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
                 ->where('status', MovimentacaoFinanceira::STATUS_PENDENTE)
+                ->whereIn('categoria', self::CATEGORIAS_RECEITA_AUTOMATICA)
                 ->whereBetween('data_competencia', [$inicioMes->toDateString(), $fimMes->toDateString()])
                 ->delete();
 
@@ -550,6 +651,8 @@ class Contrato extends Model
 
         $mov = MovimentacaoFinanceira::where('contrato_id', $this->id)
             ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
+            ->whereNull('contrato_parcela_id')
+            ->whereIn('categoria', self::CATEGORIAS_RECEITA_AUTOMATICA)
             ->whereBetween('data_competencia', [$inicioMes->toDateString(), $fimMes->toDateString()])
             ->first();
 
@@ -579,25 +682,128 @@ class Contrato extends Model
         ]);
     }
 
+    protected function sincronizarParcelasNoMes(Carbon $mesRef): ?MovimentacaoFinanceira
+    {
+        $inicioMes = $mesRef->copy()->startOfMonth();
+        $fimMes = $mesRef->copy()->endOfMonth();
+
+        $this->loadMissing(['cliente', 'parcelas']);
+        $totalParcelas = $this->parcelas->count();
+
+        $parcelasMes = $this->parcelas->filter(function (ContratoParcela $p) use ($inicioMes, $fimMes) {
+            return $p->data_vencimento
+                && $p->data_vencimento->toDateString() >= $inicioMes->toDateString()
+                && $p->data_vencimento->toDateString() <= $fimMes->toDateString();
+        })->values();
+
+        $parcelaIdsMes = $parcelasMes->pluck('id')->all();
+
+        // Remove lançamentos automáticos pendentes do mês que não pertencem mais às parcelas deste mês
+        MovimentacaoFinanceira::where('contrato_id', $this->id)
+            ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
+            ->where('status', MovimentacaoFinanceira::STATUS_PENDENTE)
+            ->whereIn('categoria', self::CATEGORIAS_RECEITA_AUTOMATICA)
+            ->whereBetween('data_competencia', [$inicioMes->toDateString(), $fimMes->toDateString()])
+            ->where(function ($q) use ($parcelaIdsMes) {
+                $q->whereNull('contrato_parcela_id');
+                if (! empty($parcelaIdsMes)) {
+                    $q->orWhereNotIn('contrato_parcela_id', $parcelaIdsMes);
+                }
+            })
+            ->delete();
+
+        $primeiraMov = null;
+        foreach ($parcelasMes as $parcela) {
+            $descricao = "Parcela {$parcela->numero_parcela}/{$totalParcelas} Contrato #{$this->numero}"
+                .($this->cliente ? " — {$this->cliente->nome}" : '')
+                .($parcela->descricao ? " ({$parcela->descricao})" : '');
+            $dataParcela = $parcela->data_vencimento->toDateString();
+
+            $mov = MovimentacaoFinanceira::where('contrato_parcela_id', $parcela->id)->first();
+
+            if ($mov) {
+                if ($mov->status === MovimentacaoFinanceira::STATUS_PENDENTE) {
+                    $mov->valor = (float) $parcela->valor;
+                    $mov->categoria = 'parcela_contrato';
+                    $mov->descricao = $descricao;
+                    $mov->data_competencia = $dataParcela;
+                    $mov->data_vencimento = $dataParcela;
+                    $mov->cliente_id = $this->cliente_id;
+                    $mov->save();
+                }
+            } else {
+                $mov = MovimentacaoFinanceira::create([
+                    'contrato_id' => $this->id,
+                    'contrato_parcela_id' => $parcela->id,
+                    'cliente_id' => $this->cliente_id,
+                    'tipo' => MovimentacaoFinanceira::TIPO_RECEITA,
+                    'categoria' => 'parcela_contrato',
+                    'descricao' => $descricao,
+                    'valor' => (float) $parcela->valor,
+                    'data_competencia' => $dataParcela,
+                    'data_vencimento' => $dataParcela,
+                    'status' => MovimentacaoFinanceira::STATUS_PENDENTE,
+                ]);
+            }
+
+            if ($primeiraMov === null) {
+                $primeiraMov = $mov;
+            }
+        }
+
+        return $primeiraMov;
+    }
+
     public function reconciliarMovimentacoesFinanceiras(): void
     {
+        $this->load(['parcelas']);
+
         $pendentes = MovimentacaoFinanceira::where('contrato_id', $this->id)
             ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
             ->where('status', MovimentacaoFinanceira::STATUS_PENDENTE)
+            ->whereIn('categoria', self::CATEGORIAS_RECEITA_AUTOMATICA)
             ->get();
 
+        if (! $this->estaAtivo()) {
+            foreach ($pendentes as $mov) {
+                $mov->delete();
+            }
+
+            return;
+        }
+
+        if ($this->ehParcelado()) {
+            $parcelasPorId = $this->parcelas->keyBy('id');
+
+            foreach ($pendentes as $mov) {
+                $parcela = $mov->contrato_parcela_id ? $parcelasPorId->get($mov->contrato_parcela_id) : null;
+                if (! $parcela || ! $mov->data_competencia || $mov->data_competencia->format('Y-m') !== $parcela->data_vencimento->format('Y-m')) {
+                    $mov->delete();
+                }
+            }
+
+            $mesesParcelas = $this->parcelas
+                ->map(fn (ContratoParcela $p) => $p->data_vencimento->format('Y-m'))
+                ->unique()
+                ->values();
+
+            foreach ($mesesParcelas as $mesStr) {
+                $this->sincronizarMovimentacaoMes($mesStr);
+            }
+
+            return;
+        }
+
         foreach ($pendentes as $mov) {
-            if (! $mov->data_competencia || ! $this->deveGerarFaturamentoNoMes($mov->data_competencia)) {
+            if ($mov->contrato_parcela_id !== null || ! $mov->data_competencia || ! $this->deveGerarFaturamentoNoMes($mov->data_competencia)) {
                 $mov->delete();
             }
         }
 
-        if ($this->estaAtivo()) {
-            if ($this->data_inicio) {
-                $this->sincronizarMovimentacaoMes($this->data_inicio);
-            }
-            $this->sincronizarMovimentacaoMes(now());
+        if ($this->data_inicio) {
+            $this->sincronizarMovimentacaoMes($this->data_inicio);
         }
+        $this->sincronizarMovimentacaoMes(now());
     }
 
     public static function sincronizarContratosAtivosNoMes(string|Carbon $mes): void
@@ -609,7 +815,7 @@ class Contrato extends Model
         $inicioMes = $mesRef->copy()->startOfMonth();
         $fimMes = $mesRef->copy()->endOfMonth();
 
-        $contratos = self::with('cliente')
+        $contratos = self::with(['cliente', 'parcelas'])
             ->where('status', self::STATUS_ATIVO)
             ->where(function ($query) use ($inicioMes, $fimMes) {
                 $query->where(function ($vig) use ($inicioMes, $fimMes) {
@@ -619,6 +825,9 @@ class Contrato extends Model
                             $q->whereNull('data_fim')
                                 ->orWhereDate('data_fim', '>=', $inicioMes->toDateString());
                         });
+                })->orWhereHas('parcelas', function ($parcelaQuery) use ($inicioMes, $fimMes) {
+                    $parcelaQuery->whereDate('data_vencimento', '>=', $inicioMes->toDateString())
+                        ->whereDate('data_vencimento', '<=', $fimMes->toDateString());
                 })->orWhereHas('movimentacoes', function ($movQuery) use ($inicioMes, $fimMes) {
                     $movQuery->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
                         ->where('status', MovimentacaoFinanceira::STATUS_PENDENTE)

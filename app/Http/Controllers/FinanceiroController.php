@@ -17,7 +17,11 @@ class FinanceiroController extends Controller
     public function index(Request $request)
     {
         $tipo = $request->get('tipo'); // receita, despesa, null (todos)
-        $status = $request->get('status'); // pendente, pago, null
+        $status = $request->get('status'); // pendente, pago, cancelado, null
+        $clienteId = $request->get('cliente_id');
+        $contratoId = $request->get('contrato_id');
+        $busca = trim((string) $request->get('busca', ''));
+        $todosMeses = $request->boolean('todos_meses');
         $mes = $request->get('mes', now()->format('Y-m'));
 
         // Sincroniza receitas de mensalidade dos contratos ativos no mês visualizado
@@ -33,13 +37,54 @@ class FinanceiroController extends Controller
             $query->where('status', $status);
         }
 
-        if ($mes) {
+        if ($clienteId) {
+            $query->where(function ($q) use ($clienteId) {
+                $q->where('cliente_id', $clienteId)
+                    ->orWhereHas('contrato', fn ($cq) => $cq->where('cliente_id', $clienteId))
+                    ->orWhereHas('visita', fn ($vq) => $vq->where('cliente_id', $clienteId));
+            });
+        }
+
+        if ($contratoId) {
+            $query->where(function ($q) use ($contratoId) {
+                $q->where('contrato_id', $contratoId)
+                    ->orWhereHas('visita', fn ($vq) => $vq->where('contrato_id', $contratoId));
+            });
+        }
+
+        if ($busca !== '') {
+            $query->where(function ($q) use ($busca) {
+                $q->where('descricao', 'like', "%{$busca}%")
+                    ->orWhere('categoria', 'like', "%{$busca}%")
+                    ->orWhereHas('cliente', fn ($cq) => $cq->where('nome', 'like', "%{$busca}%"))
+                    ->orWhereHas('contrato', function ($ctrq) use ($busca) {
+                        $ctrq->where('numero', 'like', "%{$busca}%")
+                            ->orWhereHas('cliente', fn ($ccq) => $ccq->where('nome', 'like', "%{$busca}%"));
+                    })
+                    ->orWhereHas('visita.cliente', fn ($vcq) => $vcq->where('nome', 'like', "%{$busca}%"));
+            });
+        }
+
+        if ($mes && ! $todosMeses) {
             $inicio = Carbon::parse($mes.'-01')->startOfMonth();
             $fim = Carbon::parse($mes.'-01')->endOfMonth();
             $query->whereBetween('data_competencia', [$inicio->toDateString(), $fim->toDateString()]);
         }
 
-        $movimentacoes = $query->orderByDesc('data_competencia')->paginate(20)->withQueryString();
+        $temFiltroAtivo = (bool) ($tipo || $status || $clienteId || $contratoId || $busca !== '' || $todosMeses);
+
+        $resumoFiltrado = null;
+        if ($temFiltroAtivo) {
+            $receitasFiltradas = (float) (clone $query)->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)->sum('valor');
+            $despesasFiltradas = (float) (clone $query)->where('tipo', MovimentacaoFinanceira::TIPO_DESPESA)->sum('valor');
+            $resumoFiltrado = [
+                'receitas' => $receitasFiltradas,
+                'despesas' => $despesasFiltradas,
+                'saldo' => $receitasFiltradas - $despesasFiltradas,
+            ];
+        }
+
+        $movimentacoes = $query->orderByDesc('data_competencia')->orderByDesc('id')->paginate(20)->withQueryString();
 
         // Totais do mês
         $inicioMes = Carbon::parse($mes.'-01')->startOfMonth()->toDateString();
@@ -84,19 +129,29 @@ class FinanceiroController extends Controller
 
         // Contratos ativos que geram faturamento no mês visualizado
         $inicioMesCarbon = Carbon::parse($inicioMes);
-        $contratosMes = Contrato::with('cliente')
+        $fimMesCarbon = Carbon::parse($fimMes);
+        $contratosMes = Contrato::with(['cliente', 'parcelas'])
             ->where('status', Contrato::STATUS_ATIVO)
             ->where('valor_total', '>', 0)
-            ->whereDate('data_inicio', '<=', $fimMes)
-            ->where(function ($q) use ($inicioMes) {
-                $q->whereNull('data_fim')
-                    ->orWhereDate('data_fim', '>=', $inicioMes);
+            ->where(function ($query) use ($inicioMes, $fimMes) {
+                $query->where(function ($vig) use ($inicioMes, $fimMes) {
+                    $vig->whereDate('data_inicio', '<=', $fimMes)
+                        ->where(function ($q) use ($inicioMes) {
+                            $q->whereNull('data_fim')
+                                ->orWhereDate('data_fim', '>=', $inicioMes);
+                        });
+                })->orWhereHas('parcelas', function ($pq) use ($inicioMes, $fimMes) {
+                    $pq->whereDate('data_vencimento', '>=', $inicioMes)
+                        ->whereDate('data_vencimento', '<=', $fimMes);
+                });
             })
             ->get()
             ->filter(fn (Contrato $c) => $c->deveGerarFaturamentoNoMes($inicioMesCarbon))
             ->values();
 
-        $faturamentoContratosMes = (float) $contratosMes->sum('valor_total');
+        $faturamentoContratosMes = (float) $contratosMes->sum(
+            fn (Contrato $c) => $c->valorFaturadoNoPeriodo($inicioMesCarbon, $fimMesCarbon)
+        );
         $qtdContratosAtivosMes = $contratosMes->count();
         $contratoIdsMes = $contratosMes->pluck('id');
 
@@ -119,10 +174,19 @@ class FinanceiroController extends Controller
         $clientes = Cliente::orderBy('nome')->get();
         $visitas = Visita::with('cliente')->where('status', Visita::STATUS_CONCLUIDA)->orderByDesc('data_hora')->limit(50)->get();
         $contratos = Contrato::with('cliente')->where('status', Contrato::STATUS_ATIVO)->orderBy('numero')->get();
+        $contratosFiltro = Contrato::with('cliente')->orderByDesc('created_at')->orderBy('numero')->get();
 
         return view('financeiro.fluxo', compact(
             'movimentacoes',
             'mes',
+            'tipo',
+            'status',
+            'clienteId',
+            'contratoId',
+            'busca',
+            'todosMeses',
+            'temFiltroAtivo',
+            'resumoFiltrado',
             'totalReceitasPagas',
             'totalReceitasPendentes',
             'totalDespesasPagas',
@@ -138,6 +202,7 @@ class FinanceiroController extends Controller
             'clientes',
             'visitas',
             'contratos',
+            'contratosFiltro',
             'faturamentoOSMes',
             'qtdOSConcluidasMes',
             'faturamentoOSRecebido',
@@ -378,17 +443,28 @@ class FinanceiroController extends Controller
         $custoOperacionalVisitas = $custoProdutos + $custoMaoDeObra + $custoDeslocamento + $gastosAdicionais;
         $lucroBrutoVisitas = $faturamentoVisitas - ($custoOperacionalVisitas + $valorImpostos);
 
-        // Contratos ativos no período sob modelo de cobrança centralizada (mensalidade, pagamento único, fechamento, anual fixo ou atendimento pontual)
-        $contratosAtivos = Contrato::with('cliente')
+        // Contratos ativos no período sob modelo de cobrança centralizada (mensalidade, pagamento único, parcelado, fechamento, anual fixo ou atendimento pontual)
+        $contratosAtivos = Contrato::with(['cliente', 'parcelas'])
             ->where('status', Contrato::STATUS_ATIVO)
             ->where('valor_total', '>', 0)
-            ->whereDate('data_inicio', '<=', $fim->toDateString())
-            ->where(function ($q) use ($inicio) {
-                $q->whereNull('data_fim')
-                    ->orWhereDate('data_fim', '>=', $inicio->toDateString());
+            ->where(function ($query) use ($inicio, $fim) {
+                $query->where(function ($vig) use ($inicio, $fim) {
+                    $vig->whereDate('data_inicio', '<=', $fim->toDateString())
+                        ->where(function ($q) use ($inicio) {
+                            $q->whereNull('data_fim')
+                                ->orWhereDate('data_fim', '>=', $inicio->toDateString());
+                        });
+                })->orWhereHas('parcelas', function ($pq) use ($inicio, $fim) {
+                    $pq->whereDate('data_vencimento', '>=', $inicio->toDateString())
+                        ->whereDate('data_vencimento', '<=', $fim->toDateString());
+                });
             })
             ->get()
             ->filter(function (Contrato $contrato) use ($inicio, $fim, $periodo) {
+                if ($contrato->ehParcelado()) {
+                    return $contrato->valorFaturadoNoPeriodo($inicio, $fim) > 0;
+                }
+
                 if ($periodo === 'semanal') {
                     return $contrato->deveGerarFaturamentoNoMes($inicio)
                         || $contrato->deveGerarFaturamentoNoMes($fim);
@@ -407,14 +483,20 @@ class FinanceiroController extends Controller
             })
             ->values();
 
-        $faturamentoContratos = (float) $contratosAtivos->sum('valor_total');
-        $impostosContratos = (float) $contratosAtivos->sum(fn ($c) => $c->valorImposto());
-
-        // Apuração das provisões operacionais dos contratos ativos
+        // Apuração das receitas e provisões operacionais dos contratos ativos no período
+        $faturamentoContratos = 0.0;
+        $impostosContratos = 0.0;
         $provisaoDiariasContratos = 0.0;
         $provisaoDeslocamentoContratos = 0.0;
 
         foreach ($contratosAtivos as $ctr) {
+            $receitaNoPeriodo = $ctr->valorFaturadoNoPeriodo($inicio, $fim);
+            $impostoNoPeriodo = $ctr->impostoNoPeriodo($inicio, $fim);
+            $verbaLiquidaNoPeriodo = $ctr->valorLiquidoNoPeriodo($inicio, $fim);
+
+            $faturamentoContratos += $receitaNoPeriodo;
+            $impostosContratos += $impostoNoPeriodo;
+
             $visitasPlanejadas = $ctr->visitasPrevistasPorCiclo();
 
             $visitasExecutadasQuery = $ctr->visitas()
@@ -439,13 +521,16 @@ class FinanceiroController extends Controller
             $custoExecutado = $ctr->custoTotalVisitasNoPeriodo($inicio, $fim);
             $provisaoRestante = $visitasRestantes * ($diariaPadrao + $deslocamentoPadrao);
 
+            $ctr->receitaNoPeriodo = $receitaNoPeriodo;
+            $ctr->impostoNoPeriodo = $impostoNoPeriodo;
+            $ctr->verbaLiquidaNoPeriodo = $verbaLiquidaNoPeriodo;
             $ctr->visitasPlanejadas = $visitasPlanejadas;
             $ctr->visitasExecutadasCount = $visitasExecutadasCount;
             $ctr->visitasRestantes = $visitasRestantes;
             $ctr->custoExecutado = $custoExecutado;
             $ctr->provisaoRestante = $provisaoRestante;
             $ctr->custoTotalProjetado = $custoExecutado + $provisaoRestante;
-            $ctr->saldoProjetado = round($ctr->valorLiquidoDisponivel() - $ctr->custoTotalProjetado, 2);
+            $ctr->saldoProjetado = round($verbaLiquidaNoPeriodo - $ctr->custoTotalProjetado, 2);
         }
 
         $provisaoOperacionalContratos = $provisaoDiariasContratos + $provisaoDeslocamentoContratos;

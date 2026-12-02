@@ -278,7 +278,7 @@
             <div class="card stat-card">
                 <div class="flex items-center justify-between">
                     <div>
-                        <p class="stat-label">{{ $contrato->ehCobrancaUnica() ? 'Valor Único do Contrato' : 'Valor Recorrente do Contrato' }}</p>
+                        <p class="stat-label">{{ $contrato->ehCobrancaUnica() ? 'Valor Único do Contrato' : ($contrato->ehParcelado() ? 'Valor Total Parcelado' : 'Valor Recorrente do Contrato') }}</p>
                         <p class="stat-value  text-white">R$ {{ number_format($contrato->valor_total, 2, ',', '.') }}</p>
                         <p class="stat-helper">{{ $contrato->modeloCobrancaLabel() }}</p>
                     </div>
@@ -442,6 +442,41 @@
                         </div>
                     @endif
                 </div>
+
+                @if($contrato->ehParcelado() && $contrato->parcelas->isNotEmpty())
+                    <div class="card p-5 space-y-3">
+                        <div class="flex items-center justify-between">
+                            <h3 class="text-xs font-bold uppercase tracking-wider text-white" style="color: var(--color-primary-400);">
+                                Cronograma de Parcelas ({{ $contrato->parcelas->count() }}x)
+                            </h3>
+                            <span class="badge badge-info text-[10px]">Flexível</span>
+                        </div>
+                        <div class="space-y-2 text-xs">
+                            @foreach($contrato->parcelas as $parcela)
+                                <div class="p-2.5 rounded-lg flex items-center justify-between gap-2" style="background: var(--color-surface-950); border: 1px solid var(--color-surface-800);">
+                                    <div>
+                                        <span class="font-bold text-white">{{ $parcela->numero_parcela }}/{{ $contrato->parcelas->count() }}</span>
+                                        <span class="mx-1" style="color: var(--color-surface-600);">•</span>
+                                        <span style="color: var(--color-surface-300);">{{ $parcela->data_vencimento->format('d/m/Y') }}</span>
+                                        @if($parcela->descricao)
+                                            <span class="block text-[11px]" style="color: var(--color-surface-400);">{{ $parcela->descricao }}</span>
+                                        @endif
+                                    </div>
+                                    <div class="text-right">
+                                        <span class="font-bold text-emerald-400 block">R$ {{ number_format($parcela->valor, 2, ',', '.') }}</span>
+                                        @if($parcela->estaPaga())
+                                            <span class="badge badge-success text-[10px]">Pago</span>
+                                        @elseif($contrato->estaAtivo())
+                                            <span class="badge badge-warning text-[10px]">Pendente</span>
+                                        @else
+                                            <span class="badge badge-neutral text-[10px]">Previsto</span>
+                                        @endif
+                                    </div>
+                                </div>
+                            @endforeach
+                        </div>
+                    </div>
+                @endif
             </div>
 
             {{-- Coluna 2 e 3: Itens Contratados & Histórico de Visitas --}}

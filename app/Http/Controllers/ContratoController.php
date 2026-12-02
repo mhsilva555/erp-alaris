@@ -6,6 +6,7 @@ use App\Models\Cliente;
 use App\Models\Configuracao;
 use App\Models\Contrato;
 use App\Models\ContratoItem;
+use App\Models\ContratoParcela;
 use App\Models\Equipamento;
 use App\Models\EquipamentoComodato;
 use App\Models\MeioPagamento;
@@ -147,10 +148,15 @@ class ContratoController extends Controller
             'comodatos.*.quantidade' => 'required|integer|min:1',
             'comodatos.*.periodicidade_dias' => 'nullable|integer|min:1',
             'comodatos.*.observacoes' => 'nullable|string',
+            'parcelas' => 'nullable|array',
+            'parcelas.*.id' => 'nullable|integer',
+            'parcelas.*.data_vencimento' => 'required_with:parcelas|date',
+            'parcelas.*.valor' => 'required_with:parcelas|numeric|min:0.01',
+            'parcelas.*.descricao' => 'nullable|string|max:255',
         ]);
 
         $contrato = DB::transaction(function () use ($validated, $request) {
-            $dataContrato = collect($validated)->except(['itens', 'comodatos', 'produtos'])->toArray();
+            $dataContrato = collect($validated)->except(['itens', 'comodatos', 'produtos', 'parcelas'])->toArray();
             if (empty($dataContrato['unidade_id'])) {
                 $dataContrato['unidade_id'] = UnidadeEmpresa::padraoAtiva()?->id;
             }
@@ -212,6 +218,12 @@ class ContratoController extends Controller
                 false
             );
 
+            $this->sincronizarParcelasContrato(
+                $contrato,
+                $validated['parcelas'] ?? [],
+                $valorFinal
+            );
+
             if ($contrato->estaAtivo()) {
                 $contrato->reconciliarMovimentacoesFinanceiras();
             }
@@ -236,6 +248,7 @@ class ContratoController extends Controller
             'unidade',
             'meioPagamento',
             'itens',
+            'parcelas.movimentacao',
             'produtos' => function ($q) {
                 $q->withPivot(['quantidade', 'custo_proporcional']);
             },
@@ -285,7 +298,7 @@ class ContratoController extends Controller
             ->get();
         $aliquotaPadrao = (float) Configuracao::get('aliquota_imposto_padrao', '14.0');
         $diariaPadrao = (float) Configuracao::get('diaria_tecnico_padrao', '50.00');
-        $contrato->load(['itens', 'unidade', 'meioPagamento', 'produtos', 'comodatos.equipamento', 'comodatos.produto']);
+        $contrato->load(['itens', 'parcelas.movimentacao', 'unidade', 'meioPagamento', 'produtos', 'comodatos.equipamento', 'comodatos.produto']);
 
         return view('contratos.edit', compact('contrato', 'clientes', 'meiosPagamento', 'equipamentos', 'produtos', 'unidades', 'aliquotaPadrao', 'diariaPadrao'));
     }
@@ -342,6 +355,11 @@ class ContratoController extends Controller
             'comodatos.*.quantidade' => 'required|integer|min:1',
             'comodatos.*.periodicidade_dias' => 'nullable|integer|min:1',
             'comodatos.*.observacoes' => 'nullable|string',
+            'parcelas' => 'nullable|array',
+            'parcelas.*.id' => 'nullable|integer',
+            'parcelas.*.data_vencimento' => 'required_with:parcelas|date',
+            'parcelas.*.valor' => 'required_with:parcelas|numeric|min:0.01',
+            'parcelas.*.descricao' => 'nullable|string|max:255',
         ]);
 
         $eraAtivoAntes = $contrato->status === Contrato::STATUS_ATIVO;
@@ -354,7 +372,7 @@ class ContratoController extends Controller
             || (string) $contrato->dia_semana !== (string) ($validated['dia_semana'] ?? '');
 
         DB::transaction(function () use ($contrato, $validated, $request, $service, $periodicidadeMudou, $eraAtivoAntes, $dataInicioMudou) {
-            $dataContrato = collect($validated)->except(['itens', 'comodatos', 'produtos'])->toArray();
+            $dataContrato = collect($validated)->except(['itens', 'comodatos', 'produtos', 'parcelas'])->toArray();
             $dataContrato['permite_renovacao'] = $request->has('permite_renovacao');
             $dataContrato['exige_nota_fiscal'] = $request->has('exige_nota_fiscal');
             $dataContrato['percentual_imposto'] = $dataContrato['exige_nota_fiscal']
@@ -423,6 +441,14 @@ class ContratoController extends Controller
                 $this->sincronizarPeriodicidadeComodatosDoContrato($contrato, $dataInicioMudou);
             }
 
+            if ($contrato->ehParcelado() || $request->has('parcelas_presente')) {
+                $this->sincronizarParcelasContrato(
+                    $contrato,
+                    $validated['parcelas'] ?? [],
+                    $valorFinal
+                );
+            }
+
             $contrato->reconciliarMovimentacoesFinanceiras();
 
             // Se for ativo e houve alteração na frequência ou datas, sincroniza visitas futuras não executadas
@@ -472,7 +498,7 @@ class ContratoController extends Controller
             $contrato->update(['unidade_id' => $unidadeSelecionada->id]);
         }
 
-        $contrato->load(['cliente', 'unidade', 'itens', 'meioPagamento', 'comodatos.equipamento', 'comodatos.produto']);
+        $contrato->load(['cliente', 'unidade', 'itens', 'parcelas', 'meioPagamento', 'comodatos.equipamento', 'comodatos.produto']);
 
         $unidades = UnidadeEmpresa::ativas()
             ->orderByDesc('padrao')
@@ -661,6 +687,7 @@ class ContratoController extends Controller
 
             $contrato->produtos()->detach();
             $contrato->movimentacoes()->delete();
+            $contrato->parcelas()->delete();
             $contrato->itens()->delete();
             $contrato->forceDelete();
         });
@@ -708,6 +735,7 @@ class ContratoController extends Controller
 
                 $contrato->produtos()->detach();
                 $contrato->movimentacoes()->delete();
+                $contrato->parcelas()->delete();
                 $contrato->itens()->delete();
                 $contrato->forceDelete();
                 $totalExcluidos++;
@@ -808,8 +836,150 @@ class ContratoController extends Controller
             $substituicoes['produtos'] = $prods;
         }
 
+        if ($request->has('parcelas') && is_array($request->input('parcelas'))) {
+            $parcelas = $request->input('parcelas');
+            foreach ($parcelas as $idx => $parcela) {
+                if (isset($parcela['valor']) && is_string($parcela['valor'])) {
+                    $vlr = trim($parcela['valor']);
+                    if (str_contains($vlr, ',')) {
+                        $vlr = str_replace(',', '.', str_replace('.', '', $vlr));
+                    }
+                    $parcelas[$idx]['valor'] = $vlr;
+                }
+            }
+            $substituicoes['parcelas'] = $parcelas;
+        }
+
         if (! empty($substituicoes)) {
             $request->merge($substituicoes);
+        }
+    }
+
+    /**
+     * Sincroniza o cronograma de parcelas do contrato (modelo_cobranca = 'parcelado'),
+     * garantindo soma exata ao valor total e protegendo parcelas já liquidadas no Caixa.
+     */
+    private function sincronizarParcelasContrato(Contrato $contrato, array $parcelasInput, float $valorTotalContrato): void
+    {
+        $existentes = $contrato->parcelas()->with('movimentacao')->get()->keyBy('id');
+
+        if (! $contrato->ehParcelado()) {
+            $temParcelaPaga = $existentes->contains(fn (ContratoParcela $p) => $p->estaPaga());
+            if ($temParcelaPaga) {
+                throw ValidationException::withMessages([
+                    'modelo_cobranca' => 'Não é possível alterar o modelo de cobrança porque já existem parcelas liquidadas no Fluxo de Caixa.',
+                ]);
+            }
+
+            foreach ($existentes as $pAntiga) {
+                if ($pAntiga->movimentacao && $pAntiga->movimentacao->status === MovimentacaoFinanceira::STATUS_PENDENTE) {
+                    $pAntiga->movimentacao->delete();
+                }
+                $pAntiga->delete();
+            }
+
+            return;
+        }
+
+        $temReceitaAvulsaPaga = MovimentacaoFinanceira::where('contrato_id', $contrato->id)
+            ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
+            ->where('status', MovimentacaoFinanceira::STATUS_PAGO)
+            ->whereNull('contrato_parcela_id')
+            ->whereIn('categoria', Contrato::CATEGORIAS_RECEITA_AUTOMATICA)
+            ->exists();
+
+        if ($temReceitaAvulsaPaga) {
+            throw ValidationException::withMessages([
+                'modelo_cobranca' => 'Não é possível converter este contrato para Parcelado porque já existem receitas automáticas liquidadas no Fluxo de Caixa.',
+            ]);
+        }
+
+        if ($valorTotalContrato > 0 && empty($parcelasInput)) {
+            throw ValidationException::withMessages([
+                'parcelas' => 'Informe pelo menos uma parcela para o modelo Parcelado (Personalizado).',
+            ]);
+        }
+
+        $parcelasLimpa = collect($parcelasInput)
+            ->filter(fn ($p) => isset($p['data_vencimento']) && $p['data_vencimento'] !== '' && isset($p['valor']) && (float) $p['valor'] > 0)
+            ->map(function ($p) {
+                return [
+                    'id' => ! empty($p['id']) ? (int) $p['id'] : null,
+                    'data_vencimento' => Carbon::parse($p['data_vencimento'])->toDateString(),
+                    'valor' => round((float) $p['valor'], 2),
+                    'descricao' => isset($p['descricao']) && trim((string) $p['descricao']) !== '' ? trim((string) $p['descricao']) : null,
+                ];
+            })
+            ->sortBy('data_vencimento')
+            ->values();
+
+        if ($valorTotalContrato > 0 && $parcelasLimpa->isEmpty()) {
+            throw ValidationException::withMessages([
+                'parcelas' => 'Informe pelo menos uma parcela válida para o modelo Parcelado (Personalizado).',
+            ]);
+        }
+
+        $somaParcelas = round((float) $parcelasLimpa->sum('valor'), 2);
+        if (abs($somaParcelas - round($valorTotalContrato, 2)) > 0.01) {
+            throw ValidationException::withMessages([
+                'parcelas' => 'A soma das parcelas (R$ '.number_format($somaParcelas, 2, ',', '.').') deve ser igual ao valor total do contrato (R$ '.number_format($valorTotalContrato, 2, ',', '.').').',
+            ]);
+        }
+
+        // Protege parcelas já liquidadas contra remoção ou alteração de valor/vencimento
+        $inputPorId = $parcelasLimpa->filter(fn ($p) => $p['id'] !== null)->keyBy('id');
+        foreach ($existentes as $idExistente => $parcelaExistente) {
+            if (! $parcelaExistente->estaPaga()) {
+                continue;
+            }
+
+            $entrada = $inputPorId->get($idExistente);
+            if (! $entrada) {
+                throw ValidationException::withMessages([
+                    'parcelas' => "A parcela #{$parcelaExistente->numero_parcela} já foi liquidada no Fluxo de Caixa e não pode ser removida.",
+                ]);
+            }
+
+            if (abs((float) $parcelaExistente->valor - (float) $entrada['valor']) > 0.01
+                || $parcelaExistente->data_vencimento->toDateString() !== $entrada['data_vencimento']) {
+                throw ValidationException::withMessages([
+                    'parcelas' => "A parcela #{$parcelaExistente->numero_parcela} já foi liquidada no Fluxo de Caixa e não pode ter valor ou vencimento alterados.",
+                ]);
+            }
+        }
+
+        $idsMantidos = [];
+        foreach ($parcelasLimpa as $idx => $pData) {
+            $numeroParcela = $idx + 1;
+            $parcelaModel = ($pData['id'] && $existentes->has($pData['id'])) ? $existentes->get($pData['id']) : null;
+
+            if ($parcelaModel) {
+                $parcelaModel->update([
+                    'numero_parcela' => $numeroParcela,
+                    'descricao' => $pData['descricao'],
+                    'valor' => $pData['valor'],
+                    'data_vencimento' => $pData['data_vencimento'],
+                ]);
+                $idsMantidos[] = $parcelaModel->id;
+            } else {
+                $nova = ContratoParcela::create([
+                    'contrato_id' => $contrato->id,
+                    'numero_parcela' => $numeroParcela,
+                    'descricao' => $pData['descricao'],
+                    'valor' => $pData['valor'],
+                    'data_vencimento' => $pData['data_vencimento'],
+                ]);
+                $idsMantidos[] = $nova->id;
+            }
+        }
+
+        foreach ($existentes as $idExistente => $parcelaAntiga) {
+            if (! in_array($idExistente, $idsMantidos, true)) {
+                if ($parcelaAntiga->movimentacao && $parcelaAntiga->movimentacao->status === MovimentacaoFinanceira::STATUS_PENDENTE) {
+                    $parcelaAntiga->movimentacao->delete();
+                }
+                $parcelaAntiga->delete();
+            }
         }
     }
 
