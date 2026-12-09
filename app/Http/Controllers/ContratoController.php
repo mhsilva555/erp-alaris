@@ -125,6 +125,9 @@ class ContratoController extends Controller
             'dia_semana' => 'nullable|integer|between:0,6',
             'tipo_servico' => 'required|string|in:controle_pragas,limpeza',
             'modelo_cobranca' => 'required|string|in:'.implode(',', array_keys(Contrato::MODELOS_COBRANCA)),
+            'regra_recebimento' => 'nullable|string|in:'.implode(',', array_keys(Contrato::REGRAS_RECEBIMENTO)),
+            'prazo_recebimento_dias' => 'nullable|integer|min:1|max:3650',
+            'data_recebimento_prevista' => 'nullable|date',
             'exige_nota_fiscal' => 'boolean',
             'percentual_imposto' => 'nullable|numeric|min:0|max:100',
             'custo_diaria_padrao' => 'nullable|numeric|min:0',
@@ -155,8 +158,11 @@ class ContratoController extends Controller
             'parcelas.*.descricao' => 'nullable|string|max:255',
         ]);
 
-        $contrato = DB::transaction(function () use ($validated, $request) {
+        $regrasRecebimento = $this->normalizarEValidarRegraRecebimento($validated);
+
+        $contrato = DB::transaction(function () use ($validated, $request, $regrasRecebimento) {
             $dataContrato = collect($validated)->except(['itens', 'comodatos', 'produtos', 'parcelas'])->toArray();
+            $dataContrato = array_merge($dataContrato, $regrasRecebimento);
             if (empty($dataContrato['unidade_id'])) {
                 $dataContrato['unidade_id'] = UnidadeEmpresa::padraoAtiva()?->id;
             }
@@ -299,8 +305,14 @@ class ContratoController extends Controller
         $aliquotaPadrao = (float) Configuracao::get('aliquota_imposto_padrao', '14.0');
         $diariaPadrao = (float) Configuracao::get('diaria_tecnico_padrao', '50.00');
         $contrato->load(['itens', 'parcelas.movimentacao', 'unidade', 'meioPagamento', 'produtos', 'comodatos.equipamento', 'comodatos.produto']);
+        $temReceitaAutomaticaPaga = MovimentacaoFinanceira::where('contrato_id', $contrato->id)
+            ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
+            ->where('status', MovimentacaoFinanceira::STATUS_PAGO)
+            ->whereNull('contrato_parcela_id')
+            ->whereIn('categoria', Contrato::CATEGORIAS_RECEITA_AUTOMATICA)
+            ->exists();
 
-        return view('contratos.edit', compact('contrato', 'clientes', 'meiosPagamento', 'equipamentos', 'produtos', 'unidades', 'aliquotaPadrao', 'diariaPadrao'));
+        return view('contratos.edit', compact('contrato', 'clientes', 'meiosPagamento', 'equipamentos', 'produtos', 'unidades', 'aliquotaPadrao', 'diariaPadrao', 'temReceitaAutomaticaPaga'));
     }
 
     public function update(Request $request, Contrato $contrato, ContratoAgendamentoService $service)
@@ -331,6 +343,10 @@ class ContratoController extends Controller
             'tipo_servico' => 'required|string|in:controle_pragas,limpeza',
             'status' => 'nullable|string|in:proposta,ativo,rascunho,suspenso,encerrado,cancelado',
             'modelo_cobranca' => 'required|string|in:'.implode(',', array_keys(Contrato::MODELOS_COBRANCA)),
+            'regra_recebimento' => 'nullable|string|in:'.implode(',', array_keys(Contrato::REGRAS_RECEBIMENTO)),
+            'prazo_recebimento_dias' => 'nullable|integer|min:1|max:3650',
+            'data_recebimento_prevista' => 'nullable|date',
+            'reabrir_lancamento_pago' => 'nullable|boolean',
             'exige_nota_fiscal' => 'boolean',
             'percentual_imposto' => 'nullable|numeric|min:0|max:100',
             'custo_diaria_padrao' => 'nullable|numeric|min:0',
@@ -362,6 +378,10 @@ class ContratoController extends Controller
             'parcelas.*.descricao' => 'nullable|string|max:255',
         ]);
 
+        $regrasRecebimento = $this->normalizarEValidarRegraRecebimento($validated);
+        $reabrirLancamentoPago = $request->boolean('reabrir_lancamento_pago')
+            && auth()->user()->temPermissao('financeiro.alterar_status');
+
         $eraAtivoAntes = $contrato->status === Contrato::STATUS_ATIVO;
         $dataInicioMudou = $contrato->data_inicio->toDateString() !== $validated['data_inicio'];
 
@@ -371,8 +391,9 @@ class ContratoController extends Controller
             || (string) $contrato->dia_preferencial !== (string) ($validated['dia_preferencial'] ?? '')
             || (string) $contrato->dia_semana !== (string) ($validated['dia_semana'] ?? '');
 
-        DB::transaction(function () use ($contrato, $validated, $request, $service, $periodicidadeMudou, $eraAtivoAntes, $dataInicioMudou) {
-            $dataContrato = collect($validated)->except(['itens', 'comodatos', 'produtos', 'parcelas'])->toArray();
+        DB::transaction(function () use ($contrato, $validated, $request, $service, $periodicidadeMudou, $eraAtivoAntes, $dataInicioMudou, $regrasRecebimento, $reabrirLancamentoPago) {
+            $dataContrato = collect($validated)->except(['itens', 'comodatos', 'produtos', 'parcelas', 'reabrir_lancamento_pago'])->toArray();
+            $dataContrato = array_merge($dataContrato, $regrasRecebimento);
             $dataContrato['permite_renovacao'] = $request->has('permite_renovacao');
             $dataContrato['exige_nota_fiscal'] = $request->has('exige_nota_fiscal');
             $dataContrato['percentual_imposto'] = $dataContrato['exige_nota_fiscal']
@@ -441,6 +462,18 @@ class ContratoController extends Controller
                 $this->sincronizarPeriodicidadeComodatosDoContrato($contrato, $dataInicioMudou);
             }
 
+            if ($reabrirLancamentoPago) {
+                MovimentacaoFinanceira::where('contrato_id', $contrato->id)
+                    ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
+                    ->where('status', MovimentacaoFinanceira::STATUS_PAGO)
+                    ->whereNull('contrato_parcela_id')
+                    ->whereIn('categoria', Contrato::CATEGORIAS_RECEITA_AUTOMATICA)
+                    ->update([
+                        'status' => MovimentacaoFinanceira::STATUS_PENDENTE,
+                        'data_pagamento' => null,
+                    ]);
+            }
+
             if ($contrato->ehParcelado() || $request->has('parcelas_presente')) {
                 $this->sincronizarParcelasContrato(
                     $contrato,
@@ -449,7 +482,7 @@ class ContratoController extends Controller
                 );
             }
 
-            $contrato->reconciliarMovimentacoesFinanceiras();
+            $contrato->reconciliarMovimentacoesFinanceiras($reabrirLancamentoPago);
 
             // Se for ativo e houve alteração na frequência ou datas, sincroniza visitas futuras não executadas
             if ($contrato->status === Contrato::STATUS_ATIVO && $periodicidadeMudou) {
@@ -783,6 +816,61 @@ class ContratoController extends Controller
         if (! $user || ! $user->temPermissao($permissao)) {
             abort(403, "Acesso não autorizado. Seu perfil não possui a permissão: {$permissao}.");
         }
+    }
+
+    /**
+     * Valida e normaliza a regra/prazo de recebimento do contrato.
+     *
+     * @return array<string, mixed>
+     */
+    private function normalizarEValidarRegraRecebimento(array $validated): array
+    {
+        $modelo = $validated['modelo_cobranca'] ?? Contrato::MODELO_MENSAL;
+        $periodicidade = $validated['periodicidade'] ?? Contrato::PERIODICIDADE_MENSAL;
+        $usaParcelamentoOuVisita = $modelo === Contrato::MODELO_PARCELADO
+            || ($modelo === Contrato::MODELO_POR_VISITA && $periodicidade !== Contrato::PERIODICIDADE_UNICO);
+
+        if ($usaParcelamentoOuVisita) {
+            return [
+                'regra_recebimento' => Contrato::REGRA_RECEBIMENTO_INICIO,
+                'prazo_recebimento_dias' => null,
+                'data_recebimento_prevista' => null,
+            ];
+        }
+
+        $regra = ($validated['regra_recebimento'] ?? null) ?: Contrato::REGRA_RECEBIMENTO_INICIO;
+        $tipoVigencia = $validated['tipo_vigencia'] ?? Contrato::VIGENCIA_INDETERMINADO;
+        $dataFim = $validated['data_fim'] ?? null;
+
+        if (in_array($regra, [Contrato::REGRA_RECEBIMENTO_TERMINO, Contrato::REGRA_RECEBIMENTO_DIAS_TERMINO], true)
+            && ($tipoVigencia !== Contrato::VIGENCIA_DETERMINADO || empty($dataFim))) {
+            throw ValidationException::withMessages([
+                'regra_recebimento' => 'Para configurar o recebimento com base no término do serviço, defina a vigência como Prazo Determinado e informe a Data de Término.',
+            ]);
+        }
+
+        if (in_array($regra, [Contrato::REGRA_RECEBIMENTO_DIAS_INICIO, Contrato::REGRA_RECEBIMENTO_DIAS_TERMINO], true)
+            && empty($validated['prazo_recebimento_dias'])) {
+            throw ValidationException::withMessages([
+                'prazo_recebimento_dias' => 'Informe a quantidade de dias para o prazo de recebimento.',
+            ]);
+        }
+
+        if ($regra === Contrato::REGRA_RECEBIMENTO_DATA_ESPECIFICA && empty($validated['data_recebimento_prevista'])) {
+            throw ValidationException::withMessages([
+                'data_recebimento_prevista' => 'Informe a data específica prevista para o recebimento.',
+            ]);
+        }
+
+        return [
+            'regra_recebimento' => $regra,
+            'prazo_recebimento_dias' => in_array($regra, [Contrato::REGRA_RECEBIMENTO_DIAS_INICIO, Contrato::REGRA_RECEBIMENTO_DIAS_TERMINO], true)
+                ? (int) $validated['prazo_recebimento_dias']
+                : null,
+            'data_recebimento_prevista' => $regra === Contrato::REGRA_RECEBIMENTO_DATA_ESPECIFICA
+                ? Carbon::parse($validated['data_recebimento_prevista'])->toDateString()
+                : null,
+        ];
     }
 
     private function normalizarCamposMonetarios(Request $request): void

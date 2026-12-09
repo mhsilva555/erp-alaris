@@ -1159,6 +1159,10 @@
                                 <strong>Cronograma de Pagamento ({{ $contrato->parcelas->count() }}x):</strong>
                                 {{ $contrato->parcelas->map(fn ($p) => "{$p->numero_parcela}/{$contrato->parcelas->count()} em {$p->data_vencimento->format('d/m/Y')} (R$ " . number_format((float) $p->valor, 2, ',', '.') . ")")->implode(' • ') }}.
                             </li>
+                        @elseif ($contrato->cobrancaCentralizada() && $contrato->regraRecebimentoEfetiva() !== \App\Models\Contrato::REGRA_RECEBIMENTO_INICIO)
+                            <li>
+                                <strong>Prazo de Recebimento / Vencimento:</strong> {{ $contrato->regraRecebimentoResumo() }}.
+                            </li>
                         @endif
                         @if ($contrato->condicoes_pagamento)
                             <li><strong>Faturamento:</strong> {{ $contrato->condicoes_pagamento }}.</li>

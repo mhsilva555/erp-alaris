@@ -144,13 +144,13 @@
                     <div>
                         <label class="form-label" for="data_inicio">Data de Início da Vigência *</label>
                         <input type="date" id="data_inicio" name="data_inicio" value="{{ old('data_inicio', $contrato->data_inicio->format('Y-m-d')) }}" required
-                            class="form-input">
+                            class="form-input" onchange="atualizarPreviewRecebimento()">
                     </div>
 
                     <div id="wrapper-data-fim" class="{{ old('tipo_vigencia', $contrato->tipo_vigencia) === 'determinado' ? '' : 'hidden' }}">
                         <label class="form-label" for="data_fim">Data de Término da Vigência *</label>
                         <input type="date" id="data_fim" name="data_fim" value="{{ old('data_fim', $contrato->data_fim?->format('Y-m-d')) }}"
-                            class="form-input">
+                            class="form-input" onchange="atualizarPreviewRecebimento()">
                     </div>
 
                     <div class="sm:col-span-2 lg:col-span-3 flex items-center gap-2 pt-1">
@@ -165,7 +165,7 @@
 
                     <div>
                         <label class="form-label" for="periodicidade">Periodicidade de Atendimento *</label>
-                        <select id="periodicidade" name="periodicidade" class="form-select" required onchange="togglePeriodicidadeConfig(); recalcularTotais();">
+                        <select id="periodicidade" name="periodicidade" class="form-select" required onchange="togglePeriodicidadeConfig(); recalcularTotais(); atualizarRegraRecebimentoUI();">
                             @foreach (\App\Models\Contrato::PERIODICIDADES as $key => $label)
                                 <option value="{{ $key }}" {{ old('periodicidade', $contrato->periodicidade) === $key ? 'selected' : '' }}>
                                     {{ $label }}
@@ -177,7 +177,7 @@
                     <div id="wrapper-dia-preferencial">
                         <label class="form-label" for="dia_preferencial">Dia Preferencial do Mês (1 a 31)</label>
                         <input type="number" id="dia_preferencial" name="dia_preferencial" min="1" max="31"
-                            value="{{ old('dia_preferencial', $contrato->dia_preferencial) }}" class="form-input">
+                            value="{{ old('dia_preferencial', $contrato->dia_preferencial) }}" class="form-input" oninput="atualizarPreviewRecebimento()">
                         <span class="form-hint">Para meses com menos dias, ajusta automaticamente para o último dia do mês.</span>
                     </div>
 
@@ -453,6 +453,8 @@
                         <span class="text-[10px] text-slate-400 block">Valores pré-carregados automaticamente ao emitir O.S. deste contrato.</span>
                     </div>
 
+                    @include('contratos._regra_recebimento', ['contrato' => $contrato, 'temReceitaAutomaticaPaga' => $temReceitaAutomaticaPaga ?? false])
+
                     {{-- Cronograma de Parcelas (Exibido apenas quando modelo_cobranca === 'parcelado') --}}
                     <div id="wrapper-parcelamento" class="sm:col-span-2 lg:col-span-4 p-4 rounded-xl space-y-4 hidden" style="background: var(--color-surface-950); border: 1px solid var(--color-surface-800);">
                         <input type="hidden" name="parcelas_presente" value="1">
@@ -598,6 +600,9 @@
             } else {
                 wrapper.classList.add('hidden');
                 input.required = false;
+            }
+            if (typeof atualizarPreviewRecebimento === 'function') {
+                atualizarPreviewRecebimento();
             }
         }
 
@@ -1052,6 +1057,7 @@
                 hint.innerText = descricoes[modelo] || '';
             }
             toggleParcelamento();
+            atualizarRegraRecebimentoUI();
         }
 
         let parcelaIndex = 0;
@@ -1318,6 +1324,8 @@
                 comodatosIniciais.forEach(c => adicionarLinhaComodato(c));
             }
             recalcularTotais();
+            atualizarRegraRecebimentoUI();
         });
     </script>
+    @include('contratos._regra_recebimento_js')
 @endsection

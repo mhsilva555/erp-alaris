@@ -990,3 +990,324 @@ test('fluxo de caixa permite filtrar lancamentos por cliente, contrato, tipo, st
     $respPago->assertSee("Diária Técnico OS #{$visitaA->id}");
     $respPago->assertDontSee('Parcela 1/2 Contrato #CTR-FILTRO-A');
 });
+
+test('novo contrato em dezembro com recebimento no termino em janeiro lanca apenas em janeiro e alinha dre', function () {
+    $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+
+    $cliente = Cliente::create([
+        'nome' => 'Indústria Delta',
+        'cidade' => 'Imperatriz',
+        'estado' => 'MA',
+    ]);
+
+    $response = $this->actingAs($admin)->post(route('contratos.store'), [
+        'numero' => 'CTR-REC-TERM-01',
+        'cliente_id' => $cliente->id,
+        'titulo' => 'Serviço Dezembro com Recebimento em Janeiro',
+        'status' => Contrato::STATUS_ATIVO,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-10',
+        'data_fim' => '2027-01-18',
+        'periodicidade' => Contrato::PERIODICIDADE_SEMANAL,
+        'dia_semana' => 4,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_FECHAMENTO_PERIODO,
+        'regra_recebimento' => Contrato::REGRA_RECEBIMENTO_TERMINO,
+        'itens' => [
+            [
+                'descricao' => 'Controle Completo Dez-Jan',
+                'tipo_servico' => 'controle_pragas',
+                'quantidade' => 1,
+                'valor_unitario' => '1200,00',
+            ],
+        ],
+    ]);
+
+    $response->assertSessionHasNoErrors();
+    $contrato = Contrato::where('numero', 'CTR-REC-TERM-01')->firstOrFail();
+
+    // Fluxo de Caixa Dezembro/2026 não deve exibir a receita
+    $fluxoDez = $this->actingAs($admin)->get(route('financeiro.fluxo', ['mes' => '2026-12']));
+    $fluxoDez->assertOk();
+    $fluxoDez->assertDontSee('Fechamento Contrato #CTR-REC-TERM-01');
+    $fluxoDez->assertDontSee('1.200,00');
+
+    // Fluxo de Caixa Janeiro/2027 deve exibir a receita com vencimento 18/01/2027
+    $fluxoJan = $this->actingAs($admin)->get(route('financeiro.fluxo', ['mes' => '2027-01']));
+    $fluxoJan->assertOk();
+    $fluxoJan->assertSee('Fechamento Contrato #CTR-REC-TERM-01');
+    $fluxoJan->assertSee('18/01/2027');
+    $fluxoJan->assertSee('1.200,00');
+
+    // DRE Dezembro/2026 = 0 e Janeiro/2027 = 1.200,00
+    $dreDez = $this->actingAs($admin)->get(route('financeiro.relatorio', ['mes' => '2026-12']));
+    $dreDez->assertOk();
+    $dreDez->assertDontSee('CTR-REC-TERM-01');
+
+    $dreJan = $this->actingAs($admin)->get(route('financeiro.relatorio', ['mes' => '2027-01']));
+    $dreJan->assertOk();
+    $dreJan->assertSee('CTR-REC-TERM-01');
+    $dreJan->assertSee('1.200,00');
+
+    $movs = MovimentacaoFinanceira::where('contrato_id', $contrato->id)->get();
+    expect($movs)->toHaveCount(1);
+    expect($movs->first()->data_competencia->toDateString())->toBe('2027-01-18');
+    expect($movs->first()->data_vencimento->toDateString())->toBe('2027-01-18');
+});
+
+test('contrato com termino em dezembro e prazo em dias apos termino fatura corretamente em janeiro', function () {
+    $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+
+    $cliente = Cliente::create([
+        'nome' => 'Comércio Ômega',
+        'cidade' => 'Imperatriz',
+        'estado' => 'MA',
+    ]);
+
+    $response = $this->actingAs($admin)->post(route('contratos.store'), [
+        'numero' => 'CTR-PRAZO-DIAS-01',
+        'cliente_id' => $cliente->id,
+        'status' => Contrato::STATUS_ATIVO,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-01',
+        'data_fim' => '2026-12-20',
+        'periodicidade' => Contrato::PERIODICIDADE_UNICO,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_PAGAMENTO_UNICO,
+        'regra_recebimento' => Contrato::REGRA_RECEBIMENTO_DIAS_TERMINO,
+        'prazo_recebimento_dias' => 25,
+        'itens' => [
+            [
+                'descricao' => 'Dedetização 25ddl',
+                'tipo_servico' => 'controle_pragas',
+                'quantidade' => 1,
+                'valor_unitario' => '650,00',
+            ],
+        ],
+    ]);
+
+    $response->assertSessionHasNoErrors();
+    $contrato = Contrato::where('numero', 'CTR-PRAZO-DIAS-01')->firstOrFail();
+
+    // 20/12 + 25 dias = 14/01/2027 -> deve aparecer apenas em Janeiro/2027
+    $fluxoDez = $this->actingAs($admin)->get(route('financeiro.fluxo', ['mes' => '2026-12']));
+    $fluxoDez->assertOk();
+    $fluxoDez->assertDontSee('Pagamento Único Contrato #CTR-PRAZO-DIAS-01');
+    $fluxoDez->assertDontSee('650,00');
+
+    $fluxoJan = $this->actingAs($admin)->get(route('financeiro.fluxo', ['mes' => '2027-01']));
+    $fluxoJan->assertOk();
+    $fluxoJan->assertSee('Pagamento Único Contrato #CTR-PRAZO-DIAS-01');
+    $fluxoJan->assertSee('14/01/2027');
+    $fluxoJan->assertSee('650,00');
+
+    $mov = MovimentacaoFinanceira::where('contrato_id', $contrato->id)->firstOrFail();
+    expect($mov->data_vencimento->toDateString())->toBe('2027-01-14');
+});
+
+test('editar contrato criado em dezembro para receber em janeiro reaproveita o mesmo lancamento sem recriar contrato', function () {
+    $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+
+    $cliente = Cliente::create([
+        'nome' => 'Clínica Aurora',
+        'cidade' => 'Imperatriz',
+        'estado' => 'MA',
+    ]);
+
+    // 1. Contrato inicialmente criado em Dezembro com regra padrão (início)
+    $this->actingAs($admin)->post(route('contratos.store'), [
+        'numero' => 'CTR-REUSO-01',
+        'cliente_id' => $cliente->id,
+        'status' => Contrato::STATUS_ATIVO,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-05',
+        'data_fim' => '2027-01-22',
+        'periodicidade' => Contrato::PERIODICIDADE_MENSAL,
+        'dia_preferencial' => 5,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_PAGAMENTO_UNICO,
+        'itens' => [
+            [
+                'descricao' => 'Serviço Integrado',
+                'tipo_servico' => 'controle_pragas',
+                'quantidade' => 1,
+                'valor_unitario' => '880,00',
+            ],
+        ],
+    ])->assertSessionHasNoErrors();
+
+    $contrato = Contrato::where('numero', 'CTR-REUSO-01')->firstOrFail();
+    $movOriginal = MovimentacaoFinanceira::where('contrato_id', $contrato->id)->firstOrFail();
+    $movOriginalId = $movOriginal->id;
+    expect($movOriginal->data_competencia->toDateString())->toBe('2026-12-01');
+
+    // 2. Edita o mesmo contrato para receber somente no término (Janeiro/2027)
+    $this->actingAs($admin)->put(route('contratos.update', $contrato), [
+        'numero' => 'CTR-REUSO-01',
+        'cliente_id' => $cliente->id,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-05',
+        'data_fim' => '2027-01-22',
+        'periodicidade' => Contrato::PERIODICIDADE_MENSAL,
+        'dia_preferencial' => 5,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_PAGAMENTO_UNICO,
+        'regra_recebimento' => Contrato::REGRA_RECEBIMENTO_TERMINO,
+        'itens' => [
+            [
+                'descricao' => 'Serviço Integrado',
+                'tipo_servico' => 'controle_pragas',
+                'quantidade' => 1,
+                'valor_unitario' => '880,00',
+            ],
+        ],
+    ])->assertSessionHasNoErrors();
+
+    // Deve continuar existindo exatamente 1 registro e com o MESMO ID reaproveitado
+    $movsDepois = MovimentacaoFinanceira::where('contrato_id', $contrato->id)->get();
+    expect($movsDepois)->toHaveCount(1);
+    expect($movsDepois->first()->id)->toBe($movOriginalId);
+    expect($movsDepois->first()->data_competencia->toDateString())->toBe('2027-01-22');
+    expect($movsDepois->first()->data_vencimento->toDateString())->toBe('2027-01-22');
+
+    // Acessar Dezembro depois não recria nada em Dezembro
+    $this->actingAs($admin)->get(route('financeiro.fluxo', ['mes' => '2026-12']))
+        ->assertOk()
+        ->assertDontSee('Pagamento Único Contrato #CTR-REUSO-01')
+        ->assertDontSee('880,00');
+
+    $this->actingAs($admin)->get(route('financeiro.fluxo', ['mes' => '2027-01']))
+        ->assertOk()
+        ->assertSee('Pagamento Único Contrato #CTR-REUSO-01')
+        ->assertSee('22/01/2027');
+});
+
+test('lancamento ja liquidado em dezembro pode ser reaberto e reaproveitado em janeiro pelo fluxo de caixa ou edicao do contrato', function () {
+    $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+
+    $cliente = Cliente::create([
+        'nome' => 'Hotel Panorama',
+        'cidade' => 'Imperatriz',
+        'estado' => 'MA',
+    ]);
+
+    $contrato = Contrato::create([
+        'numero' => 'CTR-PAGO-JAN',
+        'cliente_id' => $cliente->id,
+        'status' => Contrato::STATUS_ATIVO,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-10',
+        'data_fim' => '2027-01-10',
+        'periodicidade' => Contrato::PERIODICIDADE_MENSAL,
+        'dia_preferencial' => 10,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_MENSAL,
+        'valor_total' => 1100.00,
+    ]);
+
+    $mov = $contrato->sincronizarMovimentacaoMes('2026-12');
+    $movId = $mov->id;
+
+    // Marca como pago em Dezembro
+    $this->actingAs($admin)->patch(route('financeiro.status', $mov), [
+        'status' => MovimentacaoFinanceira::STATUS_PAGO,
+    ])->assertSessionHasNoErrors();
+    expect($mov->fresh()->data_pagamento)->not->toBeNull();
+
+    // 1. Reabrir limpa data_pagamento
+    $this->actingAs($admin)->patch(route('financeiro.status', $mov), [
+        'status' => MovimentacaoFinanceira::STATUS_PENDENTE,
+    ])->assertSessionHasNoErrors();
+    expect($mov->fresh()->status)->toBe(MovimentacaoFinanceira::STATUS_PENDENTE);
+    expect($mov->fresh()->data_pagamento)->toBeNull();
+
+    // 2. Reagenda diretamente no modal do Fluxo de Caixa para 25/01/2027
+    $this->actingAs($admin)->patch(route('financeiro.update', $mov), [
+        'descricao' => $mov->descricao,
+        'valor' => '1100.00',
+        'status' => MovimentacaoFinanceira::STATUS_PENDENTE,
+        'data_competencia' => '2027-01-25',
+        'data_vencimento' => '2027-01-25',
+    ])->assertSessionHasNoErrors();
+
+    $movAtualizada = MovimentacaoFinanceira::findOrFail($movId);
+    expect($movAtualizada->data_competencia->toDateString())->toBe('2027-01-25');
+    expect($movAtualizada->data_vencimento->toDateString())->toBe('2027-01-25');
+
+    $contrato->refresh();
+    expect($contrato->regra_recebimento)->toBe(Contrato::REGRA_RECEBIMENTO_DATA_ESPECIFICA);
+    expect($contrato->data_recebimento_prevista->toDateString())->toBe('2027-01-25');
+
+    // Sincronizar Dezembro não recria receita em Dezembro
+    $this->actingAs($admin)->get(route('financeiro.fluxo', ['mes' => '2026-12']))
+        ->assertOk()
+        ->assertDontSee('Mensalidade Contrato #CTR-PAGO-JAN')
+        ->assertDontSee('1.100,00');
+
+    // 3. Testa também reabertura direta pela edição do contrato após nova liquidação
+    $movAtualizada->update([
+        'status' => MovimentacaoFinanceira::STATUS_PAGO,
+        'data_pagamento' => '2027-01-25',
+    ]);
+
+    $this->actingAs($admin)->put(route('contratos.update', $contrato), [
+        'numero' => 'CTR-PAGO-JAN',
+        'cliente_id' => $cliente->id,
+        'tipo_vigencia' => Contrato::VIGENCIA_DETERMINADO,
+        'data_inicio' => '2026-12-10',
+        'data_fim' => '2027-01-10',
+        'periodicidade' => Contrato::PERIODICIDADE_MENSAL,
+        'dia_preferencial' => 10,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_MENSAL,
+        'regra_recebimento' => Contrato::REGRA_RECEBIMENTO_TERMINO,
+        'reabrir_lancamento_pago' => '1',
+        'itens' => [
+            [
+                'descricao' => 'Serviço Mensal',
+                'tipo_servico' => 'controle_pragas',
+                'quantidade' => 1,
+                'valor_unitario' => '1100,00',
+            ],
+        ],
+    ])->assertSessionHasNoErrors();
+
+    $movFinal = MovimentacaoFinanceira::where('contrato_id', $contrato->id)->get();
+    expect($movFinal)->toHaveCount(1);
+    expect($movFinal->first()->id)->toBe($movId);
+    expect($movFinal->first()->status)->toBe(MovimentacaoFinanceira::STATUS_PENDENTE);
+    expect($movFinal->first()->data_pagamento)->toBeNull();
+    expect($movFinal->first()->data_vencimento->toDateString())->toBe('2027-01-10');
+});
+
+test('valida exigencia de prazo determinado ao selecionar recebimento no termino do servico', function () {
+    $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+
+    $cliente = Cliente::create([
+        'nome' => 'Loja Teste Validação',
+        'cidade' => 'Imperatriz',
+        'estado' => 'MA',
+    ]);
+
+    $resp = $this->actingAs($admin)->post(route('contratos.store'), [
+        'numero' => 'CTR-VAL-TERM',
+        'cliente_id' => $cliente->id,
+        'status' => Contrato::STATUS_ATIVO,
+        'tipo_vigencia' => Contrato::VIGENCIA_INDETERMINADO,
+        'data_inicio' => '2026-12-01',
+        'periodicidade' => Contrato::PERIODICIDADE_MENSAL,
+        'tipo_servico' => 'controle_pragas',
+        'modelo_cobranca' => Contrato::MODELO_PAGAMENTO_UNICO,
+        'regra_recebimento' => Contrato::REGRA_RECEBIMENTO_TERMINO,
+        'itens' => [
+            [
+                'descricao' => 'Serviço',
+                'tipo_servico' => 'controle_pragas',
+                'quantidade' => 1,
+                'valor_unitario' => '500,00',
+            ],
+        ],
+    ]);
+
+    $resp->assertSessionHasErrors('regra_recebimento');
+});

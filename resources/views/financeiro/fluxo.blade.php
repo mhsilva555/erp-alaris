@@ -509,6 +509,38 @@
                                                 @endif
                                             @endpermissao
 
+                                            @permissao('financeiro.editar')
+                                                @php
+                                                    $ehReceitaAutoContrato = $mov->contrato_id !== null
+                                                        && $mov->tipo === 'receita'
+                                                        && in_array($mov->categoria, \App\Models\Contrato::CATEGORIAS_RECEITA_AUTOMATICA, true);
+                                                    $payloadMov = [
+                                                        'action' => route('financeiro.update', $mov),
+                                                        'descricao' => $mov->descricao,
+                                                        'categoria' => $mov->categoria,
+                                                        'valor' => number_format((float) $mov->valor, 2, '.', ''),
+                                                        'status' => $mov->status,
+                                                        'data_competencia' => $mov->data_competencia?->toDateString() ?? '',
+                                                        'data_vencimento' => $mov->data_vencimento?->toDateString() ?? ($mov->data_competencia?->toDateString() ?? ''),
+                                                        'data_pagamento' => $mov->data_pagamento?->toDateString() ?? '',
+                                                        'eh_contrato_auto' => $ehReceitaAutoContrato,
+                                                        'contrato_numero' => $mov->contrato?->numero,
+                                                        'contrato_url' => $mov->contrato ? route('contratos.edit', $mov->contrato) : null,
+                                                        'ciclo_unico_ou_parcela' => $ehReceitaAutoContrato && ($mov->contrato_parcela_id !== null || ($mov->contrato && $mov->contrato->possuiCicloUnico())),
+                                                        'tem_visita' => $mov->visita_id !== null,
+                                                    ];
+                                                @endphp
+                                                <button type="button"
+                                                    onclick='abrirModalEditarLancamento(@json($payloadMov))'
+                                                    class="btn btn-secondary btn-sm"
+                                                    title="Editar ou reagendar data do lançamento">
+                                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                            d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                                    </svg>
+                                                </button>
+                                            @endpermissao
+
                                             @permissao('financeiro.deletar')
                                                 <form id="del-mov-{{ $mov->id }}"
                                                     action="{{ route('financeiro.destroy', $mov) }}" method="POST"
@@ -657,6 +689,87 @@
         </div>
     @endpermissao
 
+    @permissao('financeiro.editar')
+        {{-- Modal Editar / Reagendar Lançamento --}}
+        <div id="modal-editar-lancamento" class="modal-backdrop hidden"
+            onclick="if(event.target === this) this.classList.add('hidden')">
+            <div class="modal-card">
+                <div class="card-header">
+                    <h3 class="text-base font-bold text-white">Editar / Reagendar Lançamento</h3>
+                    <button type="button" onclick="document.getElementById('modal-editar-lancamento').classList.add('hidden')"
+                        class="btn btn-ghost btn-sm p-1">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                    </button>
+                </div>
+
+                <form id="form-editar-lancamento" method="POST" class="p-6 space-y-4">
+                    @csrf
+                    @method('PATCH')
+
+                    <div id="edit-aviso-contrato" class="hidden p-3 rounded-lg bg-sky-300/10 border border-sky-500/30 text-xs text-sky-300 space-y-1">
+                        <strong class="block text-black" id="edit-aviso-contrato-titulo">Lançamento vinculado a Contrato</strong>
+                        <p id="edit-aviso-contrato-texto" class="leading-relaxed"></p>
+                        <a id="edit-aviso-contrato-link" href="#" class="inline-block text-primary-500 underline font-medium">
+                            Abrir edição completa do contrato &rarr;
+                        </a>
+                    </div>
+
+                    <div>
+                        <label class="form-label" for="edit_descricao">Descrição *</label>
+                        <input type="text" name="descricao" id="edit_descricao" class="form-input" required>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="form-label" for="edit_valor">Valor (R$) *</label>
+                            <input type="number" step="0.01" min="0.01" name="valor" id="edit_valor" class="form-input" required>
+                        </div>
+                        <div>
+                            <label class="form-label" for="edit_status">Status *</label>
+                            <select name="status" id="edit_status" class="form-select" required onchange="toggleEditDataPagamento()">
+                                <option value="pendente">Pendente / A Receber</option>
+                                <option value="pago">Pago / Liquidado</option>
+                                <option value="cancelado">Cancelado</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div id="grid-edit-datas" class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                        <div>
+                            <label class="form-label whitespace-nowrap" for="edit_data_competencia">Competência *</label>
+                            <input type="date" name="data_competencia" id="edit_data_competencia" class="form-input" required>
+                        </div>
+                        <div>
+                            <label class="form-label whitespace-nowrap" for="edit_data_vencimento" title="Data de vencimento / recebimento">Vencimento</label>
+                            <input type="date" name="data_vencimento" id="edit_data_vencimento" class="form-input"
+                                onchange="sincronizarCompetenciaSeContrato()">
+                        </div>
+                        <div id="wrapper-edit-data-pagamento" class="hidden">
+                            <label class="form-label whitespace-nowrap" for="edit_data_pagamento">Data Pagamento</label>
+                            <input type="date" name="data_pagamento" id="edit_data_pagamento" class="form-input">
+                        </div>
+                    </div>
+
+                    <input type="hidden" name="categoria" id="edit_categoria" value="">
+
+                    <div class="flex items-center justify-end gap-3 pt-4 border-t"
+                        style="border-color: var(--color-surface-800);">
+                        <button type="button"
+                            onclick="document.getElementById('modal-editar-lancamento').classList.add('hidden')"
+                            class="btn btn-secondary">
+                            Cancelar
+                        </button>
+                        <button type="submit" class="btn btn-primary">
+                            Salvar Alterações
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    @endpermissao
+
     {{-- Formulário Oculto de Ações em Massa --}}
     <form id="form-acoes-massa" action="{{ route('financeiro.acoes-massa') }}" method="POST" class="hidden">
         @csrf
@@ -761,6 +874,93 @@
             });
 
             form.submit();
+        }
+
+        let editEhContratoAuto = false;
+
+        function abrirModalEditarLancamento(dados) {
+            const modal = document.getElementById('modal-editar-lancamento');
+            const form = document.getElementById('form-editar-lancamento');
+            if (!modal || !form) return;
+
+            form.action = dados.action;
+            editEhContratoAuto = Boolean(dados.eh_contrato_auto);
+
+            const elDesc = document.getElementById('edit_descricao');
+            const elCat = document.getElementById('edit_categoria');
+            const elValor = document.getElementById('edit_valor');
+            const elStatus = document.getElementById('edit_status');
+            const elComp = document.getElementById('edit_data_competencia');
+            const elVenc = document.getElementById('edit_data_vencimento');
+            const elPag = document.getElementById('edit_data_pagamento');
+            const aviso = document.getElementById('edit-aviso-contrato');
+            const avisoTitulo = document.getElementById('edit-aviso-contrato-titulo');
+            const avisoTexto = document.getElementById('edit-aviso-contrato-texto');
+            const avisoLink = document.getElementById('edit-aviso-contrato-link');
+
+            elDesc.value = dados.descricao || '';
+            elCat.value = dados.categoria || '';
+            elValor.value = dados.valor || '0.00';
+            elStatus.value = dados.status || 'pendente';
+            elComp.value = dados.data_competencia || '';
+            elVenc.value = dados.data_vencimento || '';
+            elPag.value = dados.data_pagamento || '';
+
+            const bloqueiaValor = Boolean(dados.eh_contrato_auto || dados.tem_visita);
+            elDesc.readOnly = Boolean(dados.eh_contrato_auto);
+            elValor.readOnly = bloqueiaValor;
+            elComp.readOnly = Boolean(dados.eh_contrato_auto);
+
+            elDesc.classList.toggle('opacity-75', elDesc.readOnly);
+            elDesc.classList.toggle('cursor-not-allowed', elDesc.readOnly);
+            elValor.classList.toggle('opacity-75', elValor.readOnly);
+            elValor.classList.toggle('cursor-not-allowed', elValor.readOnly);
+            elComp.classList.toggle('opacity-75', elComp.readOnly);
+            elComp.classList.toggle('cursor-not-allowed', elComp.readOnly);
+
+            if (dados.eh_contrato_auto && aviso) {
+                aviso.classList.remove('hidden');
+                avisoTitulo.textContent = `Recebimento vinculado ao Contrato #${dados.contrato_numero || ''}`;
+                avisoTexto.textContent = dados.ciclo_unico_ou_parcela
+                    ? 'Ao alterar a data de Vencimento / Recebimento e salvar, o mesmo lançamento será movido e reaproveitado no novo mês, atualizando automaticamente a regra de recebimento do contrato.'
+                    : 'Este contrato possui múltiplos ciclos recorrentes. Para alterar o mês de cobrança de todo o contrato, ajuste a Regra de Recebimento ou o Parcelamento na edição do contrato.';
+                if (dados.contrato_url && avisoLink) {
+                    avisoLink.href = dados.contrato_url;
+                    avisoLink.classList.remove('hidden');
+                }
+            } else if (aviso) {
+                aviso.classList.add('hidden');
+            }
+
+            toggleEditDataPagamento();
+            modal.classList.remove('hidden');
+        }
+
+        function sincronizarCompetenciaSeContrato() {
+            if (!editEhContratoAuto) return;
+            const venc = document.getElementById('edit_data_vencimento')?.value;
+            const comp = document.getElementById('edit_data_competencia');
+            if (venc && comp) {
+                comp.value = venc;
+            }
+        }
+
+        function toggleEditDataPagamento() {
+            const status = document.getElementById('edit_status')?.value;
+            const grid = document.getElementById('grid-edit-datas');
+            const wrap = document.getElementById('wrapper-edit-data-pagamento');
+            const elPag = document.getElementById('edit_data_pagamento');
+            if (!wrap || !elPag) return;
+
+            const ehPago = status === 'pago';
+            wrap.classList.toggle('hidden', !ehPago);
+            if (grid) {
+                grid.classList.toggle('sm:grid-cols-3', ehPago);
+                grid.classList.toggle('sm:grid-cols-2', !ehPago);
+            }
+            if (!ehPago) {
+                elPag.value = '';
+            }
         }
     </script>
 @endsection

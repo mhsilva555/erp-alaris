@@ -390,6 +390,12 @@
                             <span class="form-label">Condições de Pagamento</span>
                             <span class="text-white">{{ $contrato->condicoes_pagamento ?? 'Padrão' }}</span>
                         </div>
+                        @if($contrato->cobrancaCentralizada() && ! $contrato->ehParcelado())
+                            <div class="col-span-2">
+                                <span class="form-label">Prazo / Regra de Recebimento</span>
+                                <span class="text-sky-400 font-medium">{{ $contrato->regraRecebimentoResumo() }}</span>
+                            </div>
+                        @endif
                     </div>
 
                     {{-- Preço Fechado & Rentabilidade Prevista --}}

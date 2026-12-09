@@ -11,6 +11,7 @@ use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class FinanceiroController extends Controller
 {
@@ -27,7 +28,7 @@ class FinanceiroController extends Controller
         // Sincroniza receitas de mensalidade dos contratos ativos no mês visualizado
         Contrato::sincronizarContratosAtivosNoMes($mes);
 
-        $query = MovimentacaoFinanceira::with(['visita.cliente', 'contrato.cliente', 'cliente']);
+        $query = MovimentacaoFinanceira::with(['visita.cliente', 'contrato.cliente', 'parcela', 'cliente']);
 
         if ($tipo) {
             $query->where('tipo', $tipo);
@@ -131,20 +132,8 @@ class FinanceiroController extends Controller
         $inicioMesCarbon = Carbon::parse($inicioMes);
         $fimMesCarbon = Carbon::parse($fimMes);
         $contratosMes = Contrato::with(['cliente', 'parcelas'])
-            ->where('status', Contrato::STATUS_ATIVO)
+            ->candidatosFaturamentoNoPeriodo($inicioMesCarbon, $fimMesCarbon)
             ->where('valor_total', '>', 0)
-            ->where(function ($query) use ($inicioMes, $fimMes) {
-                $query->where(function ($vig) use ($inicioMes, $fimMes) {
-                    $vig->whereDate('data_inicio', '<=', $fimMes)
-                        ->where(function ($q) use ($inicioMes) {
-                            $q->whereNull('data_fim')
-                                ->orWhereDate('data_fim', '>=', $inicioMes);
-                        });
-                })->orWhereHas('parcelas', function ($pq) use ($inicioMes, $fimMes) {
-                    $pq->whereDate('data_vencimento', '>=', $inicioMes)
-                        ->whereDate('data_vencimento', '<=', $fimMes);
-                });
-            })
             ->get()
             ->filter(fn (Contrato $c) => $c->deveGerarFaturamentoNoMes($inicioMesCarbon))
             ->values();
@@ -254,10 +243,98 @@ class FinanceiroController extends Controller
         $movimentacao->status = $validated['status'];
         if ($validated['status'] === 'pago' && empty($movimentacao->data_pagamento)) {
             $movimentacao->data_pagamento = now()->toDateString();
+        } elseif ($validated['status'] === 'pendente') {
+            $movimentacao->data_pagamento = null;
         }
         $movimentacao->save();
 
         return back()->with('sucesso', 'Status da movimentação atualizado.');
+    }
+
+    public function update(Request $request, MovimentacaoFinanceira $movimentacao)
+    {
+        if (! auth()->user()->temPermissao('financeiro.editar')) {
+            abort(403, 'Acesso não autorizado para editar movimentações financeiras.');
+        }
+
+        $validated = $request->validate([
+            'descricao' => 'required|string|max:255',
+            'categoria' => 'nullable|string|max:50',
+            'valor' => 'required|numeric|min:0.01',
+            'data_competencia' => 'required|date',
+            'data_vencimento' => 'nullable|date',
+            'data_pagamento' => 'nullable|date',
+            'status' => 'required|in:pendente,pago,cancelado',
+        ]);
+
+        $movimentacao->loadMissing(['contrato', 'parcela', 'visita']);
+
+        $ehReceitaAutomaticaContrato = $movimentacao->contrato_id !== null
+            && $movimentacao->tipo === MovimentacaoFinanceira::TIPO_RECEITA
+            && in_array($movimentacao->categoria, Contrato::CATEGORIAS_RECEITA_AUTOMATICA, true);
+
+        if ($ehReceitaAutomaticaContrato) {
+            $novaData = Carbon::parse($validated['data_vencimento'] ?: $validated['data_competencia'])->toDateString();
+            $mesNovo = Carbon::parse($novaData)->format('Y-m');
+            $mesAtual = $movimentacao->data_competencia?->format('Y-m');
+
+            DB::transaction(function () use ($movimentacao, $validated, $novaData, $mesNovo, $mesAtual) {
+                if ($movimentacao->parcela) {
+                    $movimentacao->parcela->update([
+                        'data_vencimento' => $novaData,
+                    ]);
+                    $movimentacao->data_competencia = $novaData;
+                    $movimentacao->data_vencimento = $novaData;
+                } elseif ($movimentacao->contrato && $movimentacao->contrato->possuiCicloUnico()) {
+                    $movimentacao->contrato->update([
+                        'regra_recebimento' => Contrato::REGRA_RECEBIMENTO_DATA_ESPECIFICA,
+                        'prazo_recebimento_dias' => null,
+                        'data_recebimento_prevista' => $novaData,
+                    ]);
+                    $movimentacao->data_competencia = $novaData;
+                    $movimentacao->data_vencimento = $novaData;
+                } elseif ($mesNovo !== $mesAtual) {
+                    throw ValidationException::withMessages([
+                        'data_vencimento' => 'Para contratos recorrentes com múltiplos ciclos, altere a Regra de Recebimento ou use Parcelamento diretamente na edição do contrato.',
+                    ]);
+                } else {
+                    $movimentacao->data_vencimento = $novaData;
+                }
+
+                $movimentacao->status = $validated['status'];
+                if ($validated['status'] === MovimentacaoFinanceira::STATUS_PAGO) {
+                    $movimentacao->data_pagamento = ! empty($validated['data_pagamento'])
+                        ? $validated['data_pagamento']
+                        : ($movimentacao->data_pagamento?->toDateString() ?: $novaData);
+                } elseif ($validated['status'] === MovimentacaoFinanceira::STATUS_PENDENTE) {
+                    $movimentacao->data_pagamento = null;
+                }
+                $movimentacao->save();
+            });
+
+            return back()->with('sucesso', 'Recebimento do contrato reagendado e reaproveitado com sucesso para '.Carbon::parse($novaData)->format('d/m/Y').'.');
+        }
+
+        $movimentacao->descricao = $validated['descricao'];
+        if (! empty($validated['categoria'])) {
+            $movimentacao->categoria = $validated['categoria'];
+        }
+        if ($movimentacao->visita_id === null) {
+            $movimentacao->valor = (float) $validated['valor'];
+        }
+        $movimentacao->data_competencia = $validated['data_competencia'];
+        $movimentacao->data_vencimento = $validated['data_vencimento'] ?: $validated['data_competencia'];
+        $movimentacao->status = $validated['status'];
+        if ($validated['status'] === MovimentacaoFinanceira::STATUS_PAGO) {
+            $movimentacao->data_pagamento = ! empty($validated['data_pagamento'])
+                ? $validated['data_pagamento']
+                : ($movimentacao->data_pagamento?->toDateString() ?: now()->toDateString());
+        } elseif ($validated['status'] === MovimentacaoFinanceira::STATUS_PENDENTE) {
+            $movimentacao->data_pagamento = null;
+        }
+        $movimentacao->save();
+
+        return back()->with('sucesso', 'Movimentação financeira atualizada com sucesso.');
     }
 
     public function destroy(MovimentacaoFinanceira $movimentacao)
@@ -319,6 +396,7 @@ class FinanceiroController extends Controller
             } elseif ($acao === 'reabrir') {
                 MovimentacaoFinanceira::whereIn('id', $ids)->update([
                     'status' => 'pendente',
+                    'data_pagamento' => null,
                 ]);
             } elseif ($acao === 'excluir') {
                 $movs = MovimentacaoFinanceira::with(['contrato', 'visita'])->whereIn('id', $ids)->get();
@@ -445,20 +523,8 @@ class FinanceiroController extends Controller
 
         // Contratos ativos no período sob modelo de cobrança centralizada (mensalidade, pagamento único, parcelado, fechamento, anual fixo ou atendimento pontual)
         $contratosAtivos = Contrato::with(['cliente', 'parcelas'])
-            ->where('status', Contrato::STATUS_ATIVO)
+            ->candidatosFaturamentoNoPeriodo($inicio, $fim)
             ->where('valor_total', '>', 0)
-            ->where(function ($query) use ($inicio, $fim) {
-                $query->where(function ($vig) use ($inicio, $fim) {
-                    $vig->whereDate('data_inicio', '<=', $fim->toDateString())
-                        ->where(function ($q) use ($inicio) {
-                            $q->whereNull('data_fim')
-                                ->orWhereDate('data_fim', '>=', $inicio->toDateString());
-                        });
-                })->orWhereHas('parcelas', function ($pq) use ($inicio, $fim) {
-                    $pq->whereDate('data_vencimento', '>=', $inicio->toDateString())
-                        ->whereDate('data_vencimento', '<=', $fim->toDateString());
-                });
-            })
             ->get()
             ->filter(function (Contrato $contrato) use ($inicio, $fim, $periodo) {
                 if ($contrato->ehParcelado()) {

@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Collection;
 
 class Contrato extends Model
 {
@@ -103,6 +104,25 @@ class Contrato extends Model
         self::MODELO_FIXO_ANUAL => 'Anual Fixo',
     ];
 
+    // Regra de Recebimento / Prazo de Faturamento
+    public const REGRA_RECEBIMENTO_INICIO = 'inicio_contrato';
+
+    public const REGRA_RECEBIMENTO_TERMINO = 'termino_servico';
+
+    public const REGRA_RECEBIMENTO_DIAS_INICIO = 'dias_apos_inicio';
+
+    public const REGRA_RECEBIMENTO_DIAS_TERMINO = 'dias_apos_termino';
+
+    public const REGRA_RECEBIMENTO_DATA_ESPECIFICA = 'data_especifica';
+
+    public const REGRAS_RECEBIMENTO = [
+        self::REGRA_RECEBIMENTO_INICIO => 'No início da vigência / ciclo (Padrão)',
+        self::REGRA_RECEBIMENTO_TERMINO => 'No término do serviço / contrato',
+        self::REGRA_RECEBIMENTO_DIAS_INICIO => 'Prazo em dias após o início',
+        self::REGRA_RECEBIMENTO_DIAS_TERMINO => 'Prazo em dias após o término',
+        self::REGRA_RECEBIMENTO_DATA_ESPECIFICA => 'Data específica de recebimento',
+    ];
+
     public const CATEGORIAS_RECEITA_AUTOMATICA = [
         'mensalidade_contrato',
         'pagamento_unico_contrato',
@@ -141,6 +161,9 @@ class Contrato extends Model
         'tipo_servico',
         'valor_total',
         'modelo_cobranca',
+        'regra_recebimento',
+        'prazo_recebimento_dias',
+        'data_recebimento_prevista',
         'exige_nota_fiscal',
         'percentual_imposto',
         'custo_diaria_padrao',
@@ -157,6 +180,7 @@ class Contrato extends Model
         return [
             'data_inicio' => 'date',
             'data_fim' => 'date',
+            'data_recebimento_prevista' => 'date',
             'proxima_geracao_ate' => 'date',
             'permite_renovacao' => 'boolean',
             'exige_nota_fiscal' => 'boolean',
@@ -168,6 +192,7 @@ class Contrato extends Model
             'dia_preferencial' => 'integer',
             'dia_semana' => 'integer',
             'periodicidade_dias' => 'integer',
+            'prazo_recebimento_dias' => 'integer',
         ];
     }
 
@@ -233,6 +258,38 @@ class Contrato extends Model
     public function scopePropostas(Builder $query): Builder
     {
         return $query->where('status', self::STATUS_PROPOSTA);
+    }
+
+    public function scopeCandidatosFaturamentoNoPeriodo(Builder $query, Carbon $inicio, Carbon $fim): Builder
+    {
+        $inicioStr = $inicio->toDateString();
+        $fimStr = $fim->toDateString();
+
+        return $query->where('status', self::STATUS_ATIVO)
+            ->where(function (Builder $root) use ($inicioStr, $fimStr) {
+                $root->where(function (Builder $vig) use ($inicioStr, $fimStr) {
+                    $vig->where('valor_total', '>', 0)
+                        ->whereDate('data_inicio', '<=', $fimStr)
+                        ->where(function (Builder $q) use ($inicioStr) {
+                            $q->whereNull('data_fim')
+                                ->orWhereDate('data_fim', '>=', $inicioStr)
+                                ->orWhere('regra_recebimento', '!=', self::REGRA_RECEBIMENTO_INICIO);
+                        });
+                })->orWhere(function (Builder $dataEsp) use ($inicioStr, $fimStr) {
+                    $dataEsp->where('valor_total', '>', 0)
+                        ->where('regra_recebimento', self::REGRA_RECEBIMENTO_DATA_ESPECIFICA)
+                        ->whereNotNull('data_recebimento_prevista')
+                        ->whereDate('data_recebimento_prevista', '>=', $inicioStr)
+                        ->whereDate('data_recebimento_prevista', '<=', $fimStr);
+                })->orWhereHas('parcelas', function (Builder $parcelaQuery) use ($inicioStr, $fimStr) {
+                    $parcelaQuery->whereDate('data_vencimento', '>=', $inicioStr)
+                        ->whereDate('data_vencimento', '<=', $fimStr);
+                })->orWhereHas('movimentacoes', function (Builder $movQuery) use ($inicioStr, $fimStr) {
+                    $movQuery->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
+                        ->where('status', MovimentacaoFinanceira::STATUS_PENDENTE)
+                        ->whereBetween('data_competencia', [$inicioStr, $fimStr]);
+                });
+            });
     }
 
     public function estaAtivo(): bool
@@ -337,6 +394,34 @@ class Contrato extends Model
     public function modeloCobrancaLabel(): string
     {
         return self::MODELOS_COBRANCA[$this->modelo_cobranca] ?? ucfirst($this->modelo_cobranca);
+    }
+
+    public function regraRecebimentoEfetiva(): string
+    {
+        return $this->regra_recebimento ?: self::REGRA_RECEBIMENTO_INICIO;
+    }
+
+    public function regraRecebimentoLabel(): string
+    {
+        $regra = $this->regraRecebimentoEfetiva();
+
+        return self::REGRAS_RECEBIMENTO[$regra] ?? ucfirst($regra);
+    }
+
+    public function regraRecebimentoResumo(): string
+    {
+        $regra = $this->regraRecebimentoEfetiva();
+        $dias = max(0, (int) ($this->prazo_recebimento_dias ?? 0));
+        $dataPrev = $this->proximaDataRecebimentoPrevista();
+        $sufixoData = $dataPrev ? ' ('.$dataPrev->format('d/m/Y').')' : '';
+
+        return match ($regra) {
+            self::REGRA_RECEBIMENTO_TERMINO => 'No término do serviço'.$sufixoData,
+            self::REGRA_RECEBIMENTO_DIAS_INICIO => "{$dias} dia(s) após o início".$sufixoData,
+            self::REGRA_RECEBIMENTO_DIAS_TERMINO => "{$dias} dia(s) após o término".$sufixoData,
+            self::REGRA_RECEBIMENTO_DATA_ESPECIFICA => 'Data específica'.$sufixoData,
+            default => 'No início da vigência / ciclo'.$sufixoData,
+        };
     }
 
     public function tipoServicoLabel(): string
@@ -517,6 +602,162 @@ class Contrato extends Model
         ], true);
     }
 
+    public function possuiCicloUnico(): bool
+    {
+        if ($this->ehCobrancaUnica()) {
+            return true;
+        }
+
+        if (! $this->cobrancaCentralizada() || $this->ehParcelado()) {
+            return false;
+        }
+
+        if ($this->tipo_vigencia === self::VIGENCIA_DETERMINADO && $this->data_inicio && $this->data_fim) {
+            $step = $this->modelo_cobranca === self::MODELO_FIXO_ANUAL ? 12 : 1;
+
+            return $this->data_inicio->copy()->startOfDay()->addMonthsNoOverflow($step)->gte($this->data_fim->copy()->startOfDay());
+        }
+
+        return false;
+    }
+
+    public function calcularDataVencimentoUnica(): ?Carbon
+    {
+        if (! $this->data_inicio) {
+            return null;
+        }
+
+        $regra = $this->regraRecebimentoEfetiva();
+        $inicio = $this->data_inicio->copy()->startOfDay();
+        $termino = ($this->data_fim ?? $this->data_inicio)->copy()->startOfDay();
+
+        return match ($regra) {
+            self::REGRA_RECEBIMENTO_TERMINO => $termino,
+            self::REGRA_RECEBIMENTO_DIAS_INICIO => $inicio->copy()->addDays(max(0, (int) ($this->prazo_recebimento_dias ?? 0))),
+            self::REGRA_RECEBIMENTO_DIAS_TERMINO => $termino->copy()->addDays(max(0, (int) ($this->prazo_recebimento_dias ?? 0))),
+            self::REGRA_RECEBIMENTO_DATA_ESPECIFICA => $this->data_recebimento_prevista
+                ? $this->data_recebimento_prevista->copy()->startOfDay()
+                : $inicio,
+            default => $inicio->copy()->startOfMonth()->day(
+                min((int) ($this->dia_preferencial ?: $inicio->day), $inicio->daysInMonth)
+            ),
+        };
+    }
+
+    public function proximaDataRecebimentoPrevista(): ?Carbon
+    {
+        if ($this->ehParcelado()) {
+            $this->loadMissing('parcelas');
+            $pendente = $this->parcelas->first(fn (ContratoParcela $p) => ! $p->estaPaga());
+
+            return ($pendente ?? $this->parcelas->first())?->data_vencimento?->copy();
+        }
+
+        if ($this->ehCobrancaUnica()) {
+            return $this->calcularDataVencimentoUnica();
+        }
+
+        if (! $this->data_inicio || ! $this->cobrancaCentralizada()) {
+            return null;
+        }
+
+        $step = $this->modelo_cobranca === self::MODELO_FIXO_ANUAL ? 12 : 1;
+
+        return $this->calcularDataVencimentoCiclo(0, $step);
+    }
+
+    protected function calcularDataVencimentoCiclo(int $k, int $step): Carbon
+    {
+        $regra = $this->regraRecebimentoEfetiva();
+        $mesCiclo = $this->data_inicio->copy()->startOfMonth()->addMonthsNoOverflow($k);
+        $dia = $this->dia_preferencial ?: $this->data_inicio->day;
+        $ancoraCiclo = $mesCiclo->copy()->day(min((int) $dia, $mesCiclo->daysInMonth));
+
+        if ($regra === self::REGRA_RECEBIMENTO_DATA_ESPECIFICA && $this->data_recebimento_prevista) {
+            return $this->data_recebimento_prevista->copy()->startOfDay()->addMonthsNoOverflow($k);
+        }
+
+        if ($regra === self::REGRA_RECEBIMENTO_TERMINO || $regra === self::REGRA_RECEBIMENTO_DIAS_TERMINO) {
+            $fimCiclo = $this->data_inicio->copy()->startOfDay()->addMonthsNoOverflow($k + $step);
+            if ($this->tipo_vigencia === self::VIGENCIA_DETERMINADO && $this->data_fim && $this->data_fim->copy()->startOfDay()->lt($fimCiclo)) {
+                $fimCiclo = $this->data_fim->copy()->startOfDay();
+            }
+
+            if ($regra === self::REGRA_RECEBIMENTO_DIAS_TERMINO) {
+                return $fimCiclo->copy()->addDays(max(0, (int) ($this->prazo_recebimento_dias ?? 0)));
+            }
+
+            return $fimCiclo;
+        }
+
+        if ($regra === self::REGRA_RECEBIMENTO_DIAS_INICIO) {
+            return $ancoraCiclo->copy()->addDays(max(0, (int) ($this->prazo_recebimento_dias ?? 0)));
+        }
+
+        return $ancoraCiclo;
+    }
+
+    /**
+     * Retorna as datas de vencimento/faturamento de ciclos deste contrato que caem no mês informado.
+     *
+     * @return array<int, Carbon>
+     */
+    public function calcularDatasCicloNoMes(Carbon $mesRef): array
+    {
+        if (! $this->estaAtivo() || (float) $this->valor_total <= 0 || ! $this->cobrancaCentralizada() || $this->ehParcelado()) {
+            return [];
+        }
+
+        if (! $this->data_inicio) {
+            return [];
+        }
+
+        $inicioMes = $mesRef->copy()->startOfMonth()->startOfDay();
+        $fimMes = $mesRef->copy()->endOfMonth()->startOfDay();
+
+        if ($this->ehCobrancaUnica()) {
+            $dataUnica = $this->calcularDataVencimentoUnica();
+            if ($dataUnica && $dataUnica->betweenIncluded($inicioMes, $fimMes)) {
+                return [$dataUnica];
+            }
+
+            return [];
+        }
+
+        $step = $this->modelo_cobranca === self::MODELO_FIXO_ANUAL ? 12 : 1;
+        $regra = $this->regraRecebimentoEfetiva();
+        $datas = [];
+
+        for ($k = 0; $k < 600; $k += $step) {
+            $inicioCiclo = $this->data_inicio->copy()->startOfDay()->addMonthsNoOverflow($k);
+
+            if ($this->tipo_vigencia === self::VIGENCIA_DETERMINADO && $this->data_fim) {
+                $fimContrato = $this->data_fim->copy()->startOfDay();
+                if ($k === 0 && $this->data_inicio->copy()->startOfDay()->gt($fimContrato)) {
+                    break;
+                }
+                if ($k > 0 && $inicioCiclo->gte($fimContrato)) {
+                    break;
+                }
+            }
+
+            $dataVencCiclo = $this->calcularDataVencimentoCiclo($k, $step);
+
+            if ($dataVencCiclo->betweenIncluded($inicioMes, $fimMes)) {
+                $datas[] = $dataVencCiclo;
+            }
+
+            if ($k > 0 && $inicioCiclo->gt($fimMes) && ($regra !== self::REGRA_RECEBIMENTO_DATA_ESPECIFICA || $dataVencCiclo->gt($fimMes))) {
+                break;
+            }
+            if ($regra === self::REGRA_RECEBIMENTO_DATA_ESPECIFICA && $dataVencCiclo->gt($fimMes)) {
+                break;
+            }
+        }
+
+        return $datas;
+    }
+
     public function deveGerarFaturamentoNoMes(string|Carbon $mes): bool
     {
         if (! $this->estaAtivo() || (float) $this->valor_total <= 0) {
@@ -549,59 +790,10 @@ class Contrato extends Model
                 ->exists();
         }
 
-        // Se o contrato começa após este mês, não gera
-        if (! $this->data_inicio || $this->data_inicio->gt($fimMes)) {
-            return false;
-        }
-
-        // Se tem data de término e o mês é posterior ao término, não gera
-        if ($this->tipo_vigencia === self::VIGENCIA_DETERMINADO && $this->data_fim && $this->data_fim->lt($inicioMes)) {
-            return false;
-        }
-
-        $inicioContratoMes = $this->data_inicio->copy()->startOfMonth();
-
-        // Contratos de pagamento único, fechamento por período ou atendimento pontual faturam apenas no mês inicial
-        if ($this->ehCobrancaUnica()) {
-            return $inicioContratoMes->equalTo($inicioMes);
-        }
-
-        $diffMeses = (($inicioMes->year - $inicioContratoMes->year) * 12) + ($inicioMes->month - $inicioContratoMes->month);
-        if ($diffMeses < 0) {
-            return false;
-        }
-
-        // Contratos anuais fixos faturam apenas 1 vez a cada ciclo de 12 meses a partir do mês inicial
-        if ($this->modelo_cobranca === self::MODELO_FIXO_ANUAL) {
-            if ($diffMeses % 12 !== 0) {
-                return false;
-            }
-
-            if ($this->tipo_vigencia === self::VIGENCIA_DETERMINADO && $this->data_fim && $diffMeses > 0) {
-                $inicioCiclo = $this->data_inicio->copy()->addMonthsNoOverflow($diffMeses)->startOfDay();
-
-                return $inicioCiclo->lt($this->data_fim->copy()->startOfDay());
-            }
-
-            return true;
-        }
-
-        // Contratos mensais com prazo determinado faturam apenas ciclos mensais iniciados antes da data de término
-        // (ex.: 10/12/2026 a 10/01/2027 corresponde a 1 ciclo mensal em 12/2026, sem duplicar em 01/2027)
-        if ($this->tipo_vigencia === self::VIGENCIA_DETERMINADO && $this->data_fim) {
-            if ($diffMeses === 0) {
-                return true;
-            }
-
-            $inicioCiclo = $this->data_inicio->copy()->addMonthsNoOverflow($diffMeses)->startOfDay();
-
-            return $inicioCiclo->lt($this->data_fim->copy()->startOfDay());
-        }
-
-        return true;
+        return ! empty($this->calcularDatasCicloNoMes($mesRef));
     }
 
-    public function sincronizarMovimentacaoMes(string|Carbon $mes): ?MovimentacaoFinanceira
+    public function sincronizarMovimentacaoMes(string|Carbon $mes, ?Collection $poolReaproveitaveis = null): ?MovimentacaoFinanceira
     {
         $mesRef = is_string($mes)
             ? Carbon::parse($mes.(strlen($mes) === 7 ? '-01' : ''))
@@ -611,24 +803,32 @@ class Contrato extends Model
         $fimMes = $mesRef->copy()->endOfMonth();
 
         if ($this->ehParcelado() && $this->estaAtivo()) {
-            return $this->sincronizarParcelasNoMes($mesRef);
+            return $this->sincronizarParcelasNoMes($mesRef, $poolReaproveitaveis);
         }
 
-        if (! $this->deveGerarFaturamentoNoMes($mesRef)) {
-            MovimentacaoFinanceira::where('contrato_id', $this->id)
+        $datasCiclo = $this->calcularDatasCicloNoMes($mesRef);
+
+        if (empty($datasCiclo)) {
+            $queryDelete = MovimentacaoFinanceira::where('contrato_id', $this->id)
                 ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
                 ->where('status', MovimentacaoFinanceira::STATUS_PENDENTE)
                 ->whereIn('categoria', self::CATEGORIAS_RECEITA_AUTOMATICA)
-                ->whereBetween('data_competencia', [$inicioMes->toDateString(), $fimMes->toDateString()])
-                ->delete();
+                ->whereBetween('data_competencia', [$inicioMes->toDateString(), $fimMes->toDateString()]);
+
+            if ($poolReaproveitaveis && $poolReaproveitaveis->isNotEmpty()) {
+                $queryDelete->whereNotIn('id', $poolReaproveitaveis->pluck('id')->all());
+            }
+
+            $queryDelete->delete();
 
             return null;
         }
 
-        $dia = $this->dia_preferencial ?: ($this->data_inicio ? $this->data_inicio->day : 1);
-        $diaAjustado = min((int) $dia, $inicioMes->daysInMonth);
-        $dataVencimento = $inicioMes->copy()->day($diaAjustado)->toDateString();
-        $dataCompetencia = $inicioMes->toDateString();
+        $dataVencimentoObj = $datasCiclo[0];
+        $dataVencimento = $dataVencimentoObj->toDateString();
+        $dataCompetencia = $this->regraRecebimentoEfetiva() === self::REGRA_RECEBIMENTO_INICIO
+            ? $inicioMes->toDateString()
+            : $dataVencimento;
 
         $this->loadMissing('cliente');
         if ($this->modelo_cobranca === self::MODELO_PAGAMENTO_UNICO) {
@@ -661,12 +861,48 @@ class Contrato extends Model
                 $mov->valor = (float) $this->valor_total;
                 $mov->categoria = $categoria;
                 $mov->descricao = $descricao;
+                $mov->data_competencia = $dataCompetencia;
                 $mov->data_vencimento = $dataVencimento;
                 $mov->cliente_id = $this->cliente_id;
                 $mov->save();
             }
 
             return $mov;
+        }
+
+        // Reaproveita in-place um lançamento pendente existente de outro mês que não é mais válido (evita recriação)
+        $reutilizavel = null;
+        if ($poolReaproveitaveis && $poolReaproveitaveis->isNotEmpty()) {
+            $reutilizavel = $poolReaproveitaveis->shift();
+        } elseif ($poolReaproveitaveis === null && $this->possuiCicloUnico()) {
+            $candidatos = MovimentacaoFinanceira::where('contrato_id', $this->id)
+                ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
+                ->where('status', MovimentacaoFinanceira::STATUS_PENDENTE)
+                ->whereNull('contrato_parcela_id')
+                ->whereIn('categoria', self::CATEGORIAS_RECEITA_AUTOMATICA)
+                ->get();
+
+            foreach ($candidatos as $cand) {
+                if (! $cand->data_competencia || ! $this->deveGerarFaturamentoNoMes($cand->data_competencia)) {
+                    $reutilizavel = $cand;
+                    break;
+                }
+            }
+        }
+
+        if ($reutilizavel) {
+            $reutilizavel->contrato_parcela_id = null;
+            $reutilizavel->cliente_id = $this->cliente_id;
+            $reutilizavel->categoria = $categoria;
+            $reutilizavel->descricao = $descricao;
+            $reutilizavel->valor = (float) $this->valor_total;
+            $reutilizavel->data_competencia = $dataCompetencia;
+            $reutilizavel->data_vencimento = $dataVencimento;
+            $reutilizavel->data_pagamento = null;
+            $reutilizavel->status = MovimentacaoFinanceira::STATUS_PENDENTE;
+            $reutilizavel->save();
+
+            return $reutilizavel;
         }
 
         return MovimentacaoFinanceira::create([
@@ -682,7 +918,7 @@ class Contrato extends Model
         ]);
     }
 
-    protected function sincronizarParcelasNoMes(Carbon $mesRef): ?MovimentacaoFinanceira
+    protected function sincronizarParcelasNoMes(Carbon $mesRef, ?Collection $poolReaproveitaveis = null): ?MovimentacaoFinanceira
     {
         $inicioMes = $mesRef->copy()->startOfMonth();
         $fimMes = $mesRef->copy()->endOfMonth();
@@ -698,8 +934,8 @@ class Contrato extends Model
 
         $parcelaIdsMes = $parcelasMes->pluck('id')->all();
 
-        // Remove lançamentos automáticos pendentes do mês que não pertencem mais às parcelas deste mês
-        MovimentacaoFinanceira::where('contrato_id', $this->id)
+        // Remove lançamentos automáticos pendentes do mês que não pertencem mais às parcelas deste mês (preservando pool para reuso)
+        $queryLimpeza = MovimentacaoFinanceira::where('contrato_id', $this->id)
             ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
             ->where('status', MovimentacaoFinanceira::STATUS_PENDENTE)
             ->whereIn('categoria', self::CATEGORIAS_RECEITA_AUTOMATICA)
@@ -709,8 +945,13 @@ class Contrato extends Model
                 if (! empty($parcelaIdsMes)) {
                     $q->orWhereNotIn('contrato_parcela_id', $parcelaIdsMes);
                 }
-            })
-            ->delete();
+            });
+
+        if ($poolReaproveitaveis && $poolReaproveitaveis->isNotEmpty()) {
+            $queryLimpeza->whereNotIn('id', $poolReaproveitaveis->pluck('id')->all());
+        }
+
+        $queryLimpeza->delete();
 
         $primeiraMov = null;
         foreach ($parcelasMes as $parcela) {
@@ -731,6 +972,18 @@ class Contrato extends Model
                     $mov->cliente_id = $this->cliente_id;
                     $mov->save();
                 }
+            } elseif ($poolReaproveitaveis && $poolReaproveitaveis->isNotEmpty()) {
+                $mov = $poolReaproveitaveis->shift();
+                $mov->contrato_parcela_id = $parcela->id;
+                $mov->cliente_id = $this->cliente_id;
+                $mov->categoria = 'parcela_contrato';
+                $mov->descricao = $descricao;
+                $mov->valor = (float) $parcela->valor;
+                $mov->data_competencia = $dataParcela;
+                $mov->data_vencimento = $dataParcela;
+                $mov->data_pagamento = null;
+                $mov->status = MovimentacaoFinanceira::STATUS_PENDENTE;
+                $mov->save();
             } else {
                 $mov = MovimentacaoFinanceira::create([
                     'contrato_id' => $this->id,
@@ -754,14 +1007,27 @@ class Contrato extends Model
         return $primeiraMov;
     }
 
-    public function reconciliarMovimentacoesFinanceiras(): void
+    public function reconciliarMovimentacoesFinanceiras(bool $reabrirSePago = false): void
     {
         $this->load(['parcelas']);
+
+        if ($reabrirSePago && $this->estaAtivo() && ! $this->ehParcelado()) {
+            MovimentacaoFinanceira::where('contrato_id', $this->id)
+                ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
+                ->where('status', MovimentacaoFinanceira::STATUS_PAGO)
+                ->whereNull('contrato_parcela_id')
+                ->whereIn('categoria', self::CATEGORIAS_RECEITA_AUTOMATICA)
+                ->update([
+                    'status' => MovimentacaoFinanceira::STATUS_PENDENTE,
+                    'data_pagamento' => null,
+                ]);
+        }
 
         $pendentes = MovimentacaoFinanceira::where('contrato_id', $this->id)
             ->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
             ->where('status', MovimentacaoFinanceira::STATUS_PENDENTE)
             ->whereIn('categoria', self::CATEGORIAS_RECEITA_AUTOMATICA)
+            ->orderBy('id')
             ->get();
 
         if (! $this->estaAtivo()) {
@@ -774,11 +1040,17 @@ class Contrato extends Model
 
         if ($this->ehParcelado()) {
             $parcelasPorId = $this->parcelas->keyBy('id');
+            $poolReaproveitaveis = collect();
 
             foreach ($pendentes as $mov) {
                 $parcela = $mov->contrato_parcela_id ? $parcelasPorId->get($mov->contrato_parcela_id) : null;
                 if (! $parcela || ! $mov->data_competencia || $mov->data_competencia->format('Y-m') !== $parcela->data_vencimento->format('Y-m')) {
-                    $mov->delete();
+                    // Desvincula temporariamente da parcela antiga para evitar colisão de unique index ao reaproveitar
+                    if ($mov->contrato_parcela_id !== null) {
+                        $mov->contrato_parcela_id = null;
+                        $mov->save();
+                    }
+                    $poolReaproveitaveis->push($mov);
                 }
             }
 
@@ -788,22 +1060,63 @@ class Contrato extends Model
                 ->values();
 
             foreach ($mesesParcelas as $mesStr) {
-                $this->sincronizarMovimentacaoMes($mesStr);
+                $this->sincronizarMovimentacaoMes($mesStr, $poolReaproveitaveis);
+            }
+
+            foreach ($poolReaproveitaveis as $sobra) {
+                $sobra->delete();
             }
 
             return;
         }
 
+        $mesesJaPreenchidos = [];
+        $poolReaproveitaveis = collect();
+
         foreach ($pendentes as $mov) {
-            if ($mov->contrato_parcela_id !== null || ! $mov->data_competencia || ! $this->deveGerarFaturamentoNoMes($mov->data_competencia)) {
-                $mov->delete();
+            $mesMov = $mov->data_competencia?->format('Y-m');
+            if ($mov->contrato_parcela_id === null
+                && $mesMov
+                && $this->deveGerarFaturamentoNoMes($mov->data_competencia)
+                && ! isset($mesesJaPreenchidos[$mesMov])) {
+                $mesesJaPreenchidos[$mesMov] = true;
+            } else {
+                if ($mov->contrato_parcela_id !== null) {
+                    $mov->contrato_parcela_id = null;
+                    $mov->save();
+                }
+                $poolReaproveitaveis->push($mov);
             }
         }
 
+        $mesesAlvo = collect();
         if ($this->data_inicio) {
-            $this->sincronizarMovimentacaoMes($this->data_inicio);
+            $mesesAlvo->push($this->data_inicio->format('Y-m'));
+            if ($this->regraRecebimentoEfetiva() !== self::REGRA_RECEBIMENTO_INICIO) {
+                $mesesAlvo->push($this->data_inicio->copy()->addMonthNoOverflow()->format('Y-m'));
+            }
         }
-        $this->sincronizarMovimentacaoMes(now());
+        if ($this->ehCobrancaUnica() && ($dataUnica = $this->calcularDataVencimentoUnica())) {
+            $mesesAlvo->push($dataUnica->format('Y-m'));
+        }
+        if ($this->data_fim) {
+            $mesesAlvo->push($this->data_fim->format('Y-m'));
+            if ($this->regraRecebimentoEfetiva() === self::REGRA_RECEBIMENTO_DIAS_TERMINO && $this->prazo_recebimento_dias) {
+                $mesesAlvo->push($this->data_fim->copy()->addDays((int) $this->prazo_recebimento_dias)->format('Y-m'));
+            }
+        }
+        if ($this->data_recebimento_prevista) {
+            $mesesAlvo->push($this->data_recebimento_prevista->format('Y-m'));
+        }
+        $mesesAlvo->push(now()->format('Y-m'));
+
+        foreach ($mesesAlvo->unique()->sort()->values() as $mesStr) {
+            $this->sincronizarMovimentacaoMes($mesStr, $poolReaproveitaveis);
+        }
+
+        foreach ($poolReaproveitaveis as $sobra) {
+            $sobra->delete();
+        }
     }
 
     public static function sincronizarContratosAtivosNoMes(string|Carbon $mes): void
@@ -816,24 +1129,7 @@ class Contrato extends Model
         $fimMes = $mesRef->copy()->endOfMonth();
 
         $contratos = self::with(['cliente', 'parcelas'])
-            ->where('status', self::STATUS_ATIVO)
-            ->where(function ($query) use ($inicioMes, $fimMes) {
-                $query->where(function ($vig) use ($inicioMes, $fimMes) {
-                    $vig->where('valor_total', '>', 0)
-                        ->whereDate('data_inicio', '<=', $fimMes->toDateString())
-                        ->where(function ($q) use ($inicioMes) {
-                            $q->whereNull('data_fim')
-                                ->orWhereDate('data_fim', '>=', $inicioMes->toDateString());
-                        });
-                })->orWhereHas('parcelas', function ($parcelaQuery) use ($inicioMes, $fimMes) {
-                    $parcelaQuery->whereDate('data_vencimento', '>=', $inicioMes->toDateString())
-                        ->whereDate('data_vencimento', '<=', $fimMes->toDateString());
-                })->orWhereHas('movimentacoes', function ($movQuery) use ($inicioMes, $fimMes) {
-                    $movQuery->where('tipo', MovimentacaoFinanceira::TIPO_RECEITA)
-                        ->where('status', MovimentacaoFinanceira::STATUS_PENDENTE)
-                        ->whereBetween('data_competencia', [$inicioMes->toDateString(), $fimMes->toDateString()]);
-                });
-            })
+            ->candidatosFaturamentoNoPeriodo($inicioMes, $fimMes)
             ->get();
 
         foreach ($contratos as $contrato) {
