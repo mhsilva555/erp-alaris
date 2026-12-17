@@ -271,7 +271,11 @@
                             <div class="stat-value {{ $lucroLiquidoEstimado >= 0 ? 'text-blue-400' : 'text-rose-400' }}">
                                 R$ {{ number_format($lucroLiquidoEstimado, 2, ',', '.') }}
                             </div>
-                            <div class="stat-helper">Abatendo R$ {{ number_format($despesasGerais, 2, ',', '.') }} gerais
+                            <div class="stat-helper">
+                                Abatendo R$ {{ number_format($despesasGerais, 2, ',', '.') }} gerais
+                                @if (($receitasContasPagarDre ?? 0) > 0)
+                                    <span class="block text-emerald-400 font-medium">+ R$ {{ number_format($receitasContasPagarDre, 2, ',', '.') }} receitas (Contas a Pagar)</span>
+                                @endif
                             </div>
                         </div>
                         <div class="stat-icon" style="background: rgba(59,130,246,.12); color: var(--color-info);">
@@ -445,6 +449,91 @@
                 </div>
             </div>
         </div>
+
+        {{-- Contas a Pagar & Receitas/Despesas Gerais Integradas ao DRE --}}
+        @if (($despesasContasPagarDre ?? 0) > 0 || ($receitasContasPagarDre ?? 0) > 0 || ($despesasContasPagarExcluidasDre ?? 0) > 0)
+            <div class="card overflow-hidden">
+                <div class="card-header flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div>
+                        <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+                            <svg class="w-4 h-4 text-rose-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                    d="M9 14l6-6m-5.5.5h.01m4.99 5h.01M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16l3.5-2 3.5 2 3.5-2 3.5 2z" />
+                            </svg>
+                            Contas a Pagar & Despesas Gerais no DRE (Competência)
+                        </h3>
+                        <p class="text-xs mt-0.5" style="color: var(--color-surface-400);">
+                            Contas, boletos, materiais e receitas gerais contabilizados por data de competência no Resultado Líquido.
+                        </p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="badge badge-danger text-xs">
+                            Despesas: R$ {{ number_format($despesasContasPagarDre, 2, ',', '.') }}
+                        </span>
+                        @if ($receitasContasPagarDre > 0)
+                            <span class="badge badge-success text-xs">
+                                Receitas: R$ {{ number_format($receitasContasPagarDre, 2, ',', '.') }}
+                            </span>
+                        @endif
+                        @permissao('contas_pagar.ver')
+                            <a href="{{ route('contas-pagar.index', ['mes' => $mes, 'campo_data' => 'competencia']) }}"
+                                class="btn btn-secondary btn-sm text-xs">
+                                Abrir Contas a Pagar
+                            </a>
+                        @endpermissao
+                    </div>
+                </div>
+
+                @if (($despesasContasPagarExcluidasDre ?? 0) > 0)
+                    <div class="px-4 sm:px-6 py-2.5 border-b text-xs flex items-center gap-2 text-sky-400"
+                        style="background: var(--color-surface-950); border-color: var(--color-surface-800);">
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                        </svg>
+                        <span>
+                            <strong>Proteção contra dupla dedução:</strong>
+                            {{ $qtdContasPagarExcluidasDre }} {{ $qtdContasPagarExcluidasDre === 1 ? 'lançamento' : 'lançamentos' }}
+                            totalizando <strong>R$ {{ number_format($despesasContasPagarExcluidasDre, 2, ',', '.') }}</strong>
+                            (tributos/NFs já apurados em O.S. ou Contratos) foram preservados no Contas a Pagar e excluídos da dedução no Resultado Líquido.
+                        </span>
+                    </div>
+                @endif
+
+                @if (! empty($contasPagarPorCategoriaDre))
+                    <div class="table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Tipo</th>
+                                    <th>Categoria</th>
+                                    <th class="text-center">Lançamentos</th>
+                                    <th class="text-right">Total no Período (R$)</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach ($contasPagarPorCategoriaDre as $catDre)
+                                    <tr>
+                                        <td>
+                                            <span class="text-xs font-bold uppercase {{ $catDre['tipo'] === 'receita' ? 'text-emerald-400' : 'text-rose-400' }}">
+                                                {{ $catDre['tipo'] }}
+                                            </span>
+                                        </td>
+                                        <td class="text-white font-medium">{{ $catDre['rotulo'] }}</td>
+                                        <td class="text-center">
+                                            <span class="badge badge-neutral text-xs">{{ $catDre['quantidade'] }}</span>
+                                        </td>
+                                        <td class="text-right font-bold whitespace-nowrap {{ $catDre['tipo'] === 'receita' ? 'text-emerald-400' : 'text-rose-400' }}">
+                                            {{ $catDre['tipo'] === 'receita' ? '+' : '-' }} R$ {{ number_format($catDre['total'], 2, ',', '.') }}
+                                        </td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @endif
+            </div>
+        @endif
 
         {{-- Recurring Contracts Panel (Preço Fechado) --}}
         @if ($contratosAtivos->isNotEmpty())

@@ -6,6 +6,7 @@ use App\Http\Controllers\CategoriaEquipamentoController;
 use App\Http\Controllers\ClienteController;
 use App\Http\Controllers\ComodatoController;
 use App\Http\Controllers\ConfiguracaoController;
+use App\Http\Controllers\ContaPagarController;
 use App\Http\Controllers\ContratoController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\EquipamentoController;
@@ -95,6 +96,16 @@ Route::middleware('auth')->group(function () {
 
     // Unidades da Empresa (Matriz e Filiais)
     Route::resource('unidades', UnidadeEmpresaController::class)->parameters(['unidades' => 'unidade'])->except(['show']);
+
+    // Contas a Pagar (Contas, Boletos, Materiais e Receitas/Despesas Gerais)
+    Route::prefix('financeiro/contas-pagar')->name('contas-pagar.')->group(function () {
+        Route::get('/', [ContaPagarController::class, 'index'])->name('index')->middleware('permissao:contas_pagar.ver');
+        Route::post('/', [ContaPagarController::class, 'store'])->name('store')->middleware('permissao:contas_pagar.criar');
+        Route::post('/acoes-em-massa', [ContaPagarController::class, 'acoesEmMassa'])->name('acoes-massa')->middleware('permissao:contas_pagar.alterar_status|contas_pagar.deletar');
+        Route::patch('/{contaPagar}', [ContaPagarController::class, 'update'])->name('update')->middleware('permissao:contas_pagar.editar');
+        Route::patch('/{contaPagar}/status', [ContaPagarController::class, 'updateStatus'])->name('status')->middleware('permissao:contas_pagar.alterar_status');
+        Route::delete('/{contaPagar}', [ContaPagarController::class, 'destroy'])->name('destroy')->middleware('permissao:contas_pagar.deletar');
+    });
 
     // Rotas Restritas a Administradores (Financeiro, Usuários, Configurações)
     Route::middleware('admin')->group(function () {

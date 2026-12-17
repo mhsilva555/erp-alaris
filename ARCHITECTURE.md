@@ -256,6 +256,28 @@ erDiagram
         timestamp updated_at
     }
 
+    CONTAS_PAGAR {
+        bigint id PK
+        bigint meio_pagamento_id FK "nullable"
+        string tipo "receita | despesa"
+        string categoria "boletos, materiais_insumos, aluguel, etc."
+        string descricao
+        string fornecedor_favorecido "nullable"
+        string numero_documento "nullable"
+        decimal valor
+        date data_competencia
+        date data_vencimento
+        date data_pagamento "nullable"
+        string status "pendente | pago | cancelado"
+        string tipo_lancamento "unico | parcelado | recorrente"
+        string grupo_recorrencia_id "nullable UUID"
+        int parcela_atual "nullable"
+        int total_parcelas "nullable"
+        text observacoes "nullable"
+        timestamp created_at
+        timestamp updated_at
+    }
+
     CONFIGURACOES {
         bigint id PK
         string chave
@@ -283,6 +305,7 @@ erDiagram
 
     CLIENTES ||--o{ CONTRATOS : "possui (1:N)"
     MEIOS_PAGAMENTO ||--o{ CONTRATOS : "utilizado_em (1:N)"
+    MEIOS_PAGAMENTO ||--o{ CONTAS_PAGAR : "utilizado_em (1:N)"
     CONTRATOS ||--|{ CONTRATO_ITENS : "compoe (1:N)"
     CONTRATOS ||--o{ CONTRATO_PRODUTO : "planeja_insumos (1:N)"
     PRODUTOS ||--o{ CONTRATO_PRODUTO : "fornece_base (1:N)"

@@ -242,6 +242,16 @@ Centralizar e automatizar a operação de ponta a ponta da empresa **Alaris Serv
 - **Seletor de Data Amigável (`<x-month-picker>`)**:
   - Componente Blade reaproveitável com navegação facilitada mês anterior/próximo e trigger automático para atualização do relatório e fluxo de caixa.
 
+### 2.7.1. Módulo Isolado de Contas a Pagar (`contas-pagar`)
+- **Finalidade e Integração com o DRE**:
+  - Módulo dedicado exclusivamente a contas, boletos, materiais, despesas administrativas e receitas avulsas (`contas_pagar` / `ContaPagar`), **totalmente isolado do Fluxo de Caixa** (`movimentacoes_financeiras`) e sem vínculo com clientes, contratos ou Ordens de Serviço.
+  - **Integração ao DRE com Proteção Anti-Duplicidade**: O DRE (`/financeiro/relatorios` e PDF) consolida por competência as despesas e receitas ativas de `contas_pagar` via `ContaPagar::resumoParaDre(Carbon $inicio, Carbon $fim)`. Registros marcados com `ja_contabilizado_dre = true` (padrão automático para a categoria `tributos_nf_faturamento`, com controle manual no formulário) continuam gerenciáveis no Contas a Pagar, mas são excluídos do abatimento no Resultado Líquido para impedir dupla dedução dos impostos já apurados em NFs de O.S. e Contratos.
+- **Funcionalidades**:
+  - KPIs mensais (Saldo Realizado, Receitas Realizadas/A Receber, Despesas Pagas/A Pagar, Saldo Projetado) e **Radar de Vencimentos & Boletos** (contas vencidas, vencendo hoje e próximos 7 dias).
+  - Filtros avançados por busca textual (descrição, fornecedor/favorecido, nº boleto/documento, observações), categoria, meio de pagamento (`meios_pagamento`), tipo (`receita`, `despesa`), status (`pendente`, `pago`, `cancelado`), situação de vencimento (`vencidas`, `vence_hoje`, `a_vencer`), eixo de data (`data_vencimento` ou `data_competencia`) e listagem global (`todos_meses`).
+  - Lançamento único, parcelado (`dividir` com ajuste exato de centavos ou `repetir`) e recorrente mensal com ajuste seguro de dias inexistentes (ex.: dia 31 em fevereiro).
+  - Ações individuais e em massa (`liquidar`, `reabrir`, `excluir`) com permissões granulares próprias (`contas_pagar.*`) habilitadas por padrão para `admin` e perfil `financeiro`.
+
 ### 2.8. Módulo de Notificações, Monitoramento em Tempo Real & Cron
 - **Monitoramento Automático Minuto a Minuto**:
   - Comando `php artisan agendamentos:verificar-notificacoes` agendado no Laravel Scheduler (`routes/console.php`) para execução contínua `everyMinute()->withoutOverlapping()->runInBackground()`.
@@ -599,8 +609,14 @@ Centralizar e automatizar a operação de ponta a ponta da empresa **Alaris Serv
 | `GET` | `/financeiro/fluxo-caixa` | `financeiro.fluxo` | `FinanceiroController@index` | Admin |
 | `POST` | `/financeiro/movimentacoes`| `financeiro.store` | `FinanceiroController@store` | Admin |
 | `POST` | `/financeiro/movimentacoes/acoes-em-massa` | `financeiro.acoes-massa` | `FinanceiroController@acoesEmMassa` | Admin (`financeiro.editar` ou `financeiro.deletar`) |
-| `GET` | `/financeiro/relatorios` | `financeiro.relatorio`| `FinanceiroController@relatorio` | Admin (DRE e Lucro Bruto Web) |
+| `GET` | `/financeiro/relatorios` | `financeiro.relatorio` | `FinanceiroController@relatorio` | Admin (DRE e Lucro Bruto Web) |
 | `GET` | `/financeiro/relatorios/pdf` | `financeiro.relatorio.pdf` | `FinanceiroController@relatorioPdf` | Admin (Relatório em PDF gerado no Backend) |
+| `GET` | `/financeiro/contas-pagar` | `contas-pagar.index` | `ContaPagarController@index` | Admin / Financeiro (`permissao:contas_pagar.ver`) |
+| `POST` | `/financeiro/contas-pagar` | `contas-pagar.store` | `ContaPagarController@store` | Admin / Financeiro (`permissao:contas_pagar.criar`) |
+| `PATCH` | `/financeiro/contas-pagar/{contaPagar}` | `contas-pagar.update` | `ContaPagarController@update` | Admin / Financeiro (`permissao:contas_pagar.editar`) |
+| `PATCH` | `/financeiro/contas-pagar/{contaPagar}/status` | `contas-pagar.status` | `ContaPagarController@updateStatus` | Admin / Financeiro (`permissao:contas_pagar.alterar_status`) |
+| `POST` | `/financeiro/contas-pagar/acoes-em-massa` | `contas-pagar.acoes-massa` | `ContaPagarController@acoesEmMassa` | Admin / Financeiro (`contas_pagar.alterar_status\|deletar`) |
+| `DELETE` | `/financeiro/contas-pagar/{contaPagar}` | `contas-pagar.destroy` | `ContaPagarController@destroy` | Admin / Financeiro (`permissao:contas_pagar.deletar`) |
 | `GET` | `/configuracoes` | `configuracoes.index` | `ConfiguracaoController@index` | Admin |
 | `PUT` | `/configuracoes` | `configuracoes.update`| `ConfiguracaoController@update` | Admin |
 | `RESOURCE` | `/perfis` | `perfis.*` | `PerfilController` | Admin (`permissao:perfis.ver`) |

@@ -149,6 +149,19 @@ class Permissao extends Model
                 ],
             ],
 
+            'contas_pagar' => [
+                'nome' => 'Contas a Pagar & Despesas Gerais',
+                'descricao' => 'Gestão isolada de contas, boletos, materiais e receitas/despesas administrativas.',
+                'permissoes' => [
+                    'contas_pagar.ver' => ['nome' => 'Ver Contas a Pagar', 'descricao' => 'Visualizar lançamentos, vencimentos, boletos e despesas gerais.'],
+                    'contas_pagar.criar' => ['nome' => 'Criar Contas e Lançamentos', 'descricao' => 'Cadastrar novas contas, boletos, materiais e receitas avulsas.'],
+                    'contas_pagar.editar' => ['nome' => 'Editar Contas e Lançamentos', 'descricao' => 'Alterar valores, vencimentos, fornecedores e observações.'],
+                    'contas_pagar.deletar' => ['nome' => 'Deletar Contas e Lançamentos', 'descricao' => 'Excluir lançamentos de contas a pagar individuais ou em lote.'],
+                    'contas_pagar.acessar_dados' => ['nome' => 'Acessar Valores e Indicadores', 'descricao' => 'Visualizar totais financeiros, saldos e valores monetários das contas.'],
+                    'contas_pagar.alterar_status' => ['nome' => 'Liquidar e Reabrir Contas', 'descricao' => 'Confirmar pagamento/recebimento ou reabrir lançamentos.'],
+                ],
+            ],
+
             'unidades' => [
                 'nome' => 'Unidades da Empresa (Matriz e Filiais)',
                 'descricao' => 'Cadastro de matriz e filiais com dados institucionais para emissão de propostas, contratos e O.S.',

@@ -20,6 +20,7 @@ test('catalogo de permissoes possui permissoes comuns para todos os modulos e es
         'agendamentos',
         'tecnicos',
         'financeiro',
+        'contas_pagar',
         'configuracoes',
         'perfis',
         'usuarios',
@@ -77,6 +78,8 @@ test('seeder cadastra os 4 perfis iniciais predefinidos e suas permissoes', func
     expect($financeiro)->not->toBeNull();
     expect($financeiro->temPermissao('financeiro.relatorio_dre'))->toBeTrue();
     expect($financeiro->temPermissao('financeiro.exportar_pdf'))->toBeTrue();
+    expect($financeiro->temPermissao('contas_pagar.ver'))->toBeTrue();
+    expect($financeiro->temPermissao('contas_pagar.alterar_status'))->toBeTrue();
     expect($financeiro->temPermissao('produtos.criar'))->toBeFalse();
 });
 
@@ -232,6 +235,7 @@ test('frontend oculta e exibe botoes e elementos confidenciais conforme permisso
     // 3. Usuário sem permissões financeiras não visualiza links de gestão financeira no menu
     $responseLayout = $this->actingAs($usuarioLimitado)->get(route('clientes.index'));
     $responseLayout->assertDontSee('Fluxo de Caixa');
+    $responseLayout->assertDontSee('Contas a Pagar');
     $responseLayout->assertDontSee('Lucro Bruto & DRE');
 
     // 4. Ao conceder clientes.criar e visitas.acessar_dados, os elementos passam a ser renderizados

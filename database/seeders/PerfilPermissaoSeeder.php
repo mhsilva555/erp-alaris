@@ -124,6 +124,8 @@ class PerfilPermissaoSeeder extends Seeder
             'notificacoes.ver', 'notificacoes.editar',
             // Financeiro completo
             'financeiro.ver', 'financeiro.criar', 'financeiro.editar', 'financeiro.deletar', 'financeiro.acessar_dados', 'financeiro.alterar_status', 'financeiro.relatorio_dre', 'financeiro.exportar_pdf',
+            // Contas a Pagar completo
+            'contas_pagar.ver', 'contas_pagar.criar', 'contas_pagar.editar', 'contas_pagar.deletar', 'contas_pagar.acessar_dados', 'contas_pagar.alterar_status',
             // Clientes e Visitas para faturamento
             'clientes.ver', 'clientes.acessar_dados',
             'contratos.ver', 'contratos.acessar_dados',

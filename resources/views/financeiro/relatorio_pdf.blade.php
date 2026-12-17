@@ -269,7 +269,12 @@
                 <div class="kpi-value blue">
                     R$ {{ number_format($lucroLiquidoEstimado, 2, ',', '.') }}
                 </div>
-                <div class="kpi-sub">Abatendo R$ {{ number_format($despesasGerais, 2, ',', '.') }} gerais</div>
+                <div class="kpi-sub">
+                    Abatendo R$ {{ number_format($despesasGerais, 2, ',', '.') }} gerais
+                    @if (($receitasContasPagarDre ?? 0) > 0)
+                        | + R$ {{ number_format($receitasContasPagarDre, 2, ',', '.') }} receitas avulsas
+                    @endif
+                </div>
             </td>
         </tr>
     </table>
@@ -298,6 +303,49 @@
             </tr>
         </table>
     </div>
+
+    @if (($despesasContasPagarDre ?? 0) > 0 || ($receitasContasPagarDre ?? 0) > 0 || ($despesasContasPagarExcluidasDre ?? 0) > 0)
+        <div class="table-title">Contas a Pagar & Despesas Gerais no DRE (Competência)</div>
+        <table class="data-table" style="margin-bottom: 12px;">
+            <thead>
+                <tr>
+                    <th style="width: 75px;">Tipo</th>
+                    <th>Categoria</th>
+                    <th style="width: 80px;" class="text-center">Lançamentos</th>
+                    <th style="width: 110px;" class="text-right">Total no Período</th>
+                </tr>
+            </thead>
+            <tbody>
+                @forelse ($contasPagarPorCategoriaDre as $catDre)
+                    <tr>
+                        <td style="font-weight: bold; color: {{ $catDre['tipo'] === 'receita' ? '#059669' : '#dc2626' }};">
+                            {{ strtoupper($catDre['tipo']) }}
+                        </td>
+                        <td>{{ $catDre['rotulo'] }}</td>
+                        <td class="text-center">{{ $catDre['quantidade'] }}</td>
+                        <td class="text-right" style="font-weight: bold; color: {{ $catDre['tipo'] === 'receita' ? '#059669' : '#dc2626' }};">
+                            {{ $catDre['tipo'] === 'receita' ? '+' : '-' }} R$ {{ number_format($catDre['total'], 2, ',', '.') }}
+                        </td>
+                    </tr>
+                @empty
+                    <tr>
+                        <td colspan="4" class="text-center" style="color: #6b7280;">
+                            Nenhuma despesa/receita avulsa abatida (todos os registros marcados como já apurados em NF).
+                        </td>
+                    </tr>
+                @endforelse
+            </tbody>
+            @if (($despesasContasPagarExcluidasDre ?? 0) > 0)
+                <tfoot>
+                    <tr>
+                        <td colspan="4" style="font-weight: normal; font-size: 8px; color: #1e40af; background: #eff6ff;">
+                            <strong>Proteção contra dupla dedução:</strong> {{ $qtdContasPagarExcluidasDre }} lançamento(s) (R$ {{ number_format($despesasContasPagarExcluidasDre, 2, ',', '.') }}) marcado(s) como já apurados nas NFs de O.S./Contratos foram excluídos da dedução no Resultado Líquido.
+                        </td>
+                    </tr>
+                </tfoot>
+            @endif
+        </table>
+    @endif
 
     @if ($contratosAtivos->isNotEmpty())
         {{-- Contratos Ativos no Período --}}

@@ -94,12 +94,17 @@ Bem-vindo ao repositório do **ERP Alaris** (anteriormente Biosp / Sistema Alari
     4. Ao excluir uma OS (`destroy`), suas movimentações vinculadas devem ser excluídas em transação atômica (`DB::transaction`) antes de apagar a visita, impedindo a geração de movimentações órfãs (`visita_id = null`) que distorceriam as despesas fixas gerais da empresa.
 - **Conciliação Cruzada DRE vs Fluxo de Caixa**:
   - O Relatório de Lucro Bruto (`/financeiro/relatorios` e PDF) expõe o confronto entre DRE Faturado (Competência), Recebido no Caixa (Pagas), Pendente (A Receber), Diárias Pagas vs Pendentes e status de recebimento por OS (`Recebido`, `A Receber`, `Isento`, `Cancelado`).
+- **Módulo Isolado de Contas a Pagar (`/financeiro/contas-pagar`)**:
+  - Tabela dedicada `contas_pagar` (`App\Models\ContaPagar`) para gestão exclusiva de contas, boletos, materiais, despesas administrativas e receitas avulsas sem vínculo com clientes, contratos ou O.S.
+  - Opera **totalmente isolado do Fluxo de Caixa** (`movimentacoes_financeiras`), sendo **integrado por competência ao DRE** (`FinanceiroController::obterDadosRelatorio()` via `ContaPagar::resumoParaDre()`).
+  - **Proteção contra Dupla Dedução de Impostos**: Lançamentos marcados com `ja_contabilizado_dre = true` (auto-ativado para a categoria `tributos_nf_faturamento` e editável manualmente) permanecem visíveis e pagáveis em Contas a Pagar, mas não são abatidos novamente no Resultado Líquido do DRE (onde O.S. e Contratos já deduzem `Tributos / NF`).
+  - Suporta lançamentos únicos, parcelados (divisão exata em centavos ou repetição) e recorrentes mensais com ajuste seguro de dias inexistentes (ex.: dia 31), radar de vencimentos e ações em massa.
 
 ### 3.6. Segregação de Perfis & Permissões Granulares (ACL)
 - **Módulo de Permissões Granulares (`/perfis`)**:
-  - Matriz completa de permissões por módulo (`clientes`, `equipamentos`, `comodatos`, `visitas`, `produtos`, `agendamentos`, `tecnicos`, `financeiro`, `configuracoes`, `perfis`, `usuarios`).
+  - Matriz completa de permissões por módulo (`clientes`, `equipamentos`, `comodatos`, `visitas`, `produtos`, `agendamentos`, `tecnicos`, `financeiro`, `contas_pagar`, `configuracoes`, `perfis`, `usuarios`).
   - **Permissões Comuns em Cada Módulo**: `ver`, `criar`, `editar`, `deletar` e `acessar_dados`.
-  - **Permissões Específicas**: Ações pontuais como `visitas.finalizar`, `visitas.gerar_os`, `visitas.proposta_comercial`, `comodatos.registrar_reposicao`, `equipamentos.gerenciar_categorias`, `produtos.ajustar_estoque`, `financeiro.alterar_status`, `financeiro.relatorio_dre` e `financeiro.exportar_pdf`.
+  - **Permissões Específicas**: Ações pontuais como `visitas.finalizar`, `visitas.gerar_os`, `visitas.proposta_comercial`, `comodatos.registrar_reposicao`, `equipamentos.gerenciar_categorias`, `produtos.ajustar_estoque`, `financeiro.alterar_status`, `financeiro.relatorio_dre`, `financeiro.exportar_pdf` e `contas_pagar.alterar_status`.
 - **Perfis Pré-configurados e Dinâmicos**:
   - `admin` (Administrador): Super-usuário com acesso irrestrito a todas as rotas e permissões.
   - `tecnico` (Técnico de Campo): Restrito unicamente à sua própria escala de visitas, finalização de OS, comodatos e produtos sem acesso a dados financeiros ou sigilosos.

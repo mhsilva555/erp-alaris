@@ -36,4 +36,9 @@ class MeioPagamento extends Model
     {
         return $this->hasMany(Contrato::class, 'meio_pagamento_id');
     }
+
+    public function contasPagar(): HasMany
+    {
+        return $this->hasMany(ContaPagar::class, 'meio_pagamento_id');
+    }
 }

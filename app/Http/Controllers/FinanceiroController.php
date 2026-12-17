@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Cliente;
+use App\Models\ContaPagar;
 use App\Models\Contrato;
 use App\Models\MovimentacaoFinanceira;
 use App\Models\Visita;
@@ -616,13 +617,22 @@ class FinanceiroController extends Controller
         $totalCustoOperacional = $custoOperacionalEfetivo + $totalImpostos;
         $lucroBrutoTotal = $totalFaturado - $totalCustoOperacional;
 
-        // Despesas operacionais avulsas no período (sem vínculo com OS)
-        $despesasGerais = (float) MovimentacaoFinanceira::despesas()
+        // Despesas operacionais avulsas no período (sem vínculo com OS) + Integração Contas a Pagar (Regime de Competência)
+        $despesasGeraisFluxo = (float) MovimentacaoFinanceira::despesas()
             ->whereNull('visita_id')
             ->whereBetween('data_competencia', [$inicio->toDateString(), $fim->toDateString()])
             ->sum('valor');
 
-        $lucroLiquidoGeral = $lucroBrutoTotal - $despesasGerais;
+        $resumoContasPagarDre = ContaPagar::resumoParaDre($inicio, $fim);
+        $despesasContasPagarDre = (float) $resumoContasPagarDre['despesas_competencia'];
+        $receitasContasPagarDre = (float) $resumoContasPagarDre['receitas_competencia'];
+        $despesasContasPagarExcluidasDre = (float) $resumoContasPagarDre['despesas_excluidas_duplicidade'];
+        $qtdContasPagarExcluidasDre = (int) $resumoContasPagarDre['qtd_excluidos_duplicidade'];
+        $contasPagarPorCategoriaDre = $resumoContasPagarDre['por_categoria'];
+
+        $despesasGerais = round($despesasGeraisFluxo + $despesasContasPagarDre, 2);
+
+        $lucroLiquidoGeral = round($lucroBrutoTotal - $despesasGerais + $receitasContasPagarDre, 2);
         $margemBruta = $totalFaturado > 0 ? round(($lucroBrutoTotal / $totalFaturado) * 100, 1) : 0;
 
         // Indicadores de Conciliação DRE (Competência) vs Fluxo de Caixa (Realizado)
@@ -715,6 +725,12 @@ class FinanceiroController extends Controller
             'custoOperacionalEfetivo',
             'lucroBrutoVisitas',
             'despesasGerais',
+            'despesasGeraisFluxo',
+            'despesasContasPagarDre',
+            'receitasContasPagarDre',
+            'despesasContasPagarExcluidasDre',
+            'qtdContasPagarExcluidasDre',
+            'contasPagarPorCategoriaDre',
             'lucroLiquidoGeral',
             'margemBruta',
             'totalFaturado',
